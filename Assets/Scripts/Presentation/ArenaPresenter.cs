@@ -1,6 +1,8 @@
 using UnityEngine;
+using PoseSnake.Audio;
 using PoseSnake.Config;
 using PoseSnake.Core;
+using PoseSnake.UI;
 
 namespace PoseSnake.Presentation
 {
@@ -13,6 +15,8 @@ namespace PoseSnake.Presentation
     ///   · **双人分屏**：两块视口各一台相机、各自一个注视点，背景 / 墙 / 闪白按块画，世界内容按块裁剪；
     ///   · 不改世界状态、不读配置以外的数值、不自己算半径（半径一律 GameConfig.SnakeRadius / SnakeHeadRadius）。
     /// 依赖方向：Presentation → Core / Config（+ 唯一的 UnityEngine.UI：飘字文本池）。
+    /// 唯一的 UI 侧读数：<see cref="UiLayout.BandH"/>（顶部界面带高度 = Web 的 --ui-h），
+    /// 只当数字用 —— 相机视口要让开这条带，战场才是"重新取景"而不是"上沿被遮住"。
     /// </summary>
     public sealed class ArenaPresenter
     {
@@ -117,14 +121,20 @@ namespace PoseSnake.Presentation
         private float _viewportW;
         private float _viewportH;
 
-        /// <summary>屏幕尺寸变化（Boot 每帧喂一次即可，内部只在变化时重算视野）。</summary>
+        /// <summary>
+        /// 屏幕尺寸变化（Boot 每帧喂一次即可，内部只在变化时重算视野）。
+        /// 传进来的逻辑高是**整屏**高；扣掉顶部界面带（<see cref="UiLayout.BandH"/> = Web 的 --ui-h）
+        /// 之后再交给相机机架，于是战场从界面带**下沿**开始取景 —— 与 Web 的 <c>#arena { top: var(--ui-h) }</c>
+        /// 同一个口径，而不是"相机按全屏取景、上沿被界面带遮住"（那样纵向可视范围白少 200/1080 ≈ 18.5%）。
+        /// _viewportH 仍然记整屏高：结算舞台要的是整屏（Web 的 body.result-mode 把 #arena 拉回 top:0）。
+        /// </summary>
         public void SetViewport(float logicalWidth, float logicalHeight)
         {
             if (logicalWidth < 1f) logicalWidth = 1f;
             if (logicalHeight < 1f) logicalHeight = 1f;
             _viewportW = logicalWidth;
             _viewportH = logicalHeight;
-            _rig.SetViewport(logicalWidth, logicalHeight);
+            _rig.SetViewport(logicalWidth, logicalHeight, UiLayout.BandH);
         }
 
         /// <summary>换分屏块数（只允许在非 Playing 时改；世界层同样有这个限制）。</summary>
@@ -148,6 +158,11 @@ namespace PoseSnake.Presentation
             if (_world == null) return;
             System.Collections.Generic.IReadOnlyList<WorldEvent> events = _world.Events;
             if (events == null) return;
+
+            // 音效与画面消费的是**同一份**事件表（同一次 world.Tick 之后、下一次之前），
+            // 所以"吃到了"的声音和爆炸/拾取永远同帧，不需要第二条事件通道。
+            // SfxBridge 只做「事件 → 音效」的翻译（只有 e.Own 才出声），不改任何玩法数值。
+            SfxBridge.Observe(events);
 
             for (int i = 0; i < events.Count; i++)
             {
@@ -217,6 +232,9 @@ namespace PoseSnake.Presentation
             float vh = _viewportH > 1f ? _viewportH : 1080f;
             _stage.Begin(result, _world, vw, vh);
             _resultMode = true;
+            // 结算演出整屏取景（= Web 的 body.result-mode #arena{top:0}）：界面带这一刻不存在，
+            // 舞台按整屏高算列高，否则"冠军 1.55 屏"会被压进下方 81.5% 里。
+            _rig.SetBandCollapsed(true);
             _rig.SetPanes(1);
         }
 
@@ -228,6 +246,7 @@ namespace PoseSnake.Presentation
             _resultMode = false;
             _canvas.ResetWorldBounds();   // 剔除包围盒还回战场，否则局内整张网格会被剔掉
             if (_sprites != null) _sprites.ResetWorldBounds();
+            _rig.SetBandCollapsed(false);   // 回局内：视口重新让开顶部界面带
             _rig.SetPanes(_panes);
             _firstFrame = true;
         }

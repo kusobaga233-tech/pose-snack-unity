@@ -2,6 +2,7 @@ using System;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using PoseSnake.Audio;
 using PoseSnake.Core;
 using PoseSnake.Input;
 using PoseSnake.Presentation;
@@ -254,6 +255,9 @@ namespace PoseSnake.UI
             _boot.KeyboardRequested += delegate { Emit(KeyboardRequested); };
             _result.SkipRequested += delegate { Emit(SkipStageRequested); };
             _result.RestartRequested += delegate { Emit(RestartRequested); };
+            // 结算页「返回主界面」：与暂停层**共用同一个出口**（不再新开一条回标题链路），
+            // BootFlow 只订阅 LeaveToTitleRequested 一处，两个屏幕的行为天然一致。
+            _result.LeaveRequested += delegate { Emit(LeaveToTitleRequested); };
             _pause.ResumeRequested += delegate { ResumeFromPause(); };
             _pause.SettingsRequested += delegate { OpenSettings(); };
             _pause.LeaveRequested += delegate { Emit(LeaveToTitleRequested); };
@@ -513,6 +517,9 @@ namespace PoseSnake.UI
 
             int poseCount = poses == null ? 0 : poses.Length;
             _model.Capture(world, poses, poseCount, phase, _paused);
+            // 最后 10 秒的秒针：读的正是刚采好的这一帧快照（Timed / TimeLeftSec）。
+            // 暂停时世界时间不动 → 秒数不变 → 同一秒不会重复响；跨秒一次、出窗口自动复位。
+            SfxBridge.TickCountdown(_model.Timed, _model.TimeLeftSec);
             if (presenter != null)
             {
                 _model.SetViewRects(

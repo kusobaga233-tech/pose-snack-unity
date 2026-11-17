@@ -334,6 +334,13 @@ namespace PoseSnake.UI
         /// <summary>「跳过演出」（演出未结束时是备选焦点）。</summary>
         public const string ResultSkip = "result.skip";
 
+        /// <summary>
+        /// 「返回主界面」：结算后不必重启进程就能换人数 / 换角色（TODO_UNFINISHED B5）。
+        /// key 必须与 <c>ResultScreen.LeaveNavKey</c>（"result.leave"）逐字一致 —— 结算页按
+        /// 「图里声明了才注册」的方式绑定它，这条 id 一缺，D-pad 就永远走不到那个按钮。
+        /// </summary>
+        public const string ResultLeave = "result.leave";
+
         // ---- 设置面板（对局中） ----
         /// <summary>「收起」。</summary>
         public const string SettingsClose = "settings.close";
@@ -370,6 +377,9 @@ namespace PoseSnake.UI
 
         /// <summary>「清空日志」。</summary>
         public const string SettingsLogClear = "settings.log.clear";
+
+        /// <summary>「静音」（全部音效 + BGM 一起静）开关。</summary>
+        public const string SettingsMute = "settings.mute";
 
         // ---- 设置 → 比赛模式弹层 ----
         /// <summary>「2 分钟限时排位」。模式弹层默认焦点。</summary>
@@ -597,11 +607,11 @@ namespace PoseSnake.UI
             });
             RequireKeys(errors, UiScreenId.Boot, new string[] { BootAction, BootKeyboard });
             RequireKeys(errors, UiScreenId.Pause, new string[] { PauseResume, PauseSettings, PauseLeave });
-            RequireKeys(errors, UiScreenId.Result, new string[] { ResultAgain, ResultSkip });
+            RequireKeys(errors, UiScreenId.Result, new string[] { ResultAgain, ResultSkip, ResultLeave });
             RequireKeys(errors, UiScreenId.SettingsMode, new string[] { SettingsModeTimed, SettingsModeEndless });
             RequireKeys(errors, UiScreenId.Settings, new string[]
             {
-                SettingsClose, SettingsMode, SettingsHeadStyle, SettingsSkinPrev, SettingsSkinNext,
+                SettingsClose, SettingsMode, SettingsHeadStyle, SettingsSkinPrev, SettingsSkinNext, SettingsMute,
                 SettingsHand0, SettingsHand1, SettingsHand2,
                 SettingsLogToggle, SettingsLogJson, SettingsLogCsv, SettingsLogClear
             });
@@ -630,7 +640,9 @@ namespace PoseSnake.UI
             // 种类断言：滑条 / 开关的语义必须与控件类型对得上
             RequireKind(errors, UiScreenId.Result, ResultAgain, UiNavKind.Button);
             RequireKind(errors, UiScreenId.Result, ResultSkip, UiNavKind.Button);
+            RequireKind(errors, UiScreenId.Result, ResultLeave, UiNavKind.Button);
             RequireKind(errors, UiScreenId.Settings, SettingsHeadStyle, UiNavKind.Toggle);
+            RequireKind(errors, UiScreenId.Settings, SettingsMute, UiNavKind.Toggle);
             RequireKind(errors, UiScreenId.Settings, SettingsLogToggle, UiNavKind.Toggle);
             RequireKind(errors, UiScreenId.Settings, SettingsMode, UiNavKind.Button);
             for (int i = 0; i < SettingsSliderKeys.Length; i++)
@@ -765,19 +777,32 @@ namespace PoseSnake.UI
             return s.Default(PauseResume);
         }
 
-        /// <summary>结算页：默认「再来一局」，演出未结束时自动落到「跳过演出」。</summary>
+        /// <summary>
+        /// 结算页焦点图（与 ResultScreen 的实际排布一致）：
+        ///   顶部右侧 [跳过演出]
+        ///   底部按钮组 [再来一局] [返回主界面]（同一行，左右相邻）
+        ///   竖向：跳过 ⇅ 按钮行；横向：再来一局 ⇄ 返回主界面。
+        /// 默认「再来一局」，演出未结束时自动落到「跳过演出」。
+        /// 「返回主界面」与暂停层是同一个出口（UiRoot.LeaveToTitleRequested），这里只负责让遥控器走得到。
+        /// </summary>
         private static UiScreenSpec BuildResult()
         {
             UiScreenSpec s = new UiScreenSpec(UiScreenId.Result, "结算页");
             s.Add(new UiNavNode(ResultSkip, UiNavKind.Button));
             s.Add(new UiNavNode(ResultAgain, UiNavKind.Button));
+            s.Add(new UiNavNode(ResultLeave, UiNavKind.Button));
             s.Find(ResultSkip).Link(UiNavDirection.Down, ResultAgain);
-            s.Find(ResultAgain).Link(UiNavDirection.Up, ResultSkip);
+            s.Find(ResultAgain)
+                .Link(UiNavDirection.Up, ResultSkip)
+                .Link(UiNavDirection.Right, ResultLeave);
+            s.Find(ResultLeave)
+                .Link(UiNavDirection.Left, ResultAgain)
+                .Link(UiNavDirection.Up, ResultSkip);
             return s.Default(ResultAgain).Alternate(ResultSkip);
         }
 
         /// <summary>
-        /// 设置面板：一条竖链（关闭 → 15 条滑条 + 模式行 + 开关 → NPC 蛇头 → 角色 → 控制手 → 日志行 → 导出按钮），
+        /// 设置面板：一条竖链（关闭 → 15 条滑条 + 模式行 + 开关 → NPC 蛇头 → 角色 → 静音 → 控制手 → 日志行 → 导出按钮），
         /// 滑条左右调值，其余控件左右在「行内」移动（行首/行尾 = 边界）。
         /// 竖链的每组用一个 group（单元素 = 一行一个控件，多元素 = 一行多个控件）。
         /// </summary>
@@ -795,6 +820,7 @@ namespace PoseSnake.UI
             }
             groups.Add(new string[] { SettingsHeadStyle });
             groups.Add(new string[] { SettingsSkinPrev, SettingsSkinNext });
+            groups.Add(new string[] { SettingsMute });
             groups.Add(new string[] { SettingsHand0, SettingsHand1, SettingsHand2 });
             groups.Add(new string[] { SettingsLogToggle });
             groups.Add(new string[] { SettingsLogJson, SettingsLogCsv, SettingsLogClear });
@@ -856,6 +882,7 @@ namespace PoseSnake.UI
             if (key == SettingsClose) return UiNavKind.Button;
             if (key == SettingsMode) return UiNavKind.Button;
             if (key == SettingsHeadStyle) return UiNavKind.Toggle;
+            if (key == SettingsMute) return UiNavKind.Toggle;
             if (key == SettingsLogToggle) return UiNavKind.Toggle;
             if (key == SettingsSkinPrev || key == SettingsSkinNext) return UiNavKind.Button;
             if (key == SettingsHand0 || key == SettingsHand1 || key == SettingsHand2) return UiNavKind.Button;

@@ -512,6 +512,14 @@ namespace PoseSnake.UI
         public const string SkipStage = "跳过演出 ›";
         public const string NextRound = "再来一局";
         public const string NextRoundWait = "蛇还在长…";
+
+        /// <summary>
+        /// 结算页「返回主界面」：与暂停层同一个出口（结束本局 → 回标题页；下一局是全新会话）。
+        /// 单独给结算页一个常量而不是复用 <see cref="PauseLeave"/>：两处文案今天相同，
+        /// 但一个是"暂停里退出"、一个是"结算后退出"，将来说不定要分开改。
+        /// </summary>
+        public const string ResultLeave = "返回主界面";
+
         public const string ResultHint = "按 OK 或 举手";
         public const string ResultBestPrefix = "最长 ";
         public const string ResultBestSuffix = " 节";

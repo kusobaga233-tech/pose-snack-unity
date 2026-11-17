@@ -3,9 +3,10 @@ using System;
 namespace PoseSnake.UI
 {
     /// <summary>
-    /// 一套 HUD 布局的开关与锚点（全部是 0~1 的屏幕归一化坐标，纯值类型，方便离线断言）。
+    /// 一套 HUD 布局的开关、栅格尺寸与锚点（锚点全部是 0~1 的屏幕归一化坐标，尺寸是画布参考像素，纯值类型，方便离线断言）。
     /// 玩法职责：单人与双人（左右镜像）的显示规则只在这里算一次 —— 谁是左、谁是右、
-    /// 哪些 2P 元素该出现、镜像框和名次块各自的锚点在哪 —— 视图层照抄，不许自己再判人数。
+    /// 哪些 2P 元素该出现、镜像框和名次块各自的锚点在哪、字号该用哪一档 —— 视图层照抄，不许自己再判人数。
+    /// 尺寸口径 = Web 原版 style.css 2181-2690 行（--ui-h / --arena-safe-x / --ui-cam-w / --ui-rank-w 与 data-split=2 覆盖）。
     /// </summary>
     public struct HudLayout
     {
@@ -27,6 +28,39 @@ namespace PoseSnake.UI
         /// <summary>是否显示 2P 道具条。</summary>
         public bool ShowBuff2;
 
+        /// <summary>界面带左右内边距（单人 90 / 双人 56）。</summary>
+        public float SafeX;
+
+        /// <summary>栅格列间距（单人 18 / 双人 14）。</summary>
+        public float Gap;
+
+        /// <summary>镜像框宽（单人 320 / 双人 268）。</summary>
+        public float MirrorW;
+
+        /// <summary>镜像框高（16:9）。</summary>
+        public float MirrorH;
+
+        /// <summary>名次栏宽（单人 300 / 双人 250）。</summary>
+        public float RankColW;
+
+        /// <summary>倒计时「剩余」字号（单人 36 / 双人 28）。</summary>
+        public int TimeKeySize;
+
+        /// <summary>倒计时数字字号（单人 120 / 双人 96）。</summary>
+        public int TimeValueSize;
+
+        /// <summary>名次标题字号（单人 36 / 双人 24）。</summary>
+        public int RankKeySize;
+
+        /// <summary>名次数字字号（单人 96 / 双人 66）。</summary>
+        public int RankValueSize;
+
+        /// <summary>「共 N 位玩家」字号（单人 24 / 双人 19）。</summary>
+        public int RankTotalSize;
+
+        /// <summary>升降箭头字号（单人 36 / 双人 26）。</summary>
+        public int ArrowSize;
+
         /// <summary>1P 镜像框中心 x（归一化）。</summary>
         public float Mirror1X;
 
@@ -39,8 +73,14 @@ namespace PoseSnake.UI
         /// <summary>2P 名次块中心 x。</summary>
         public float Rank2X;
 
-        /// <summary>剩余时间块中心 x（恒在屏幕中间）。</summary>
+        /// <summary>剩余时间块中心 x（栅格中间栏的中心）。</summary>
         public float TimeX;
+
+        /// <summary>倒计时舱（原版 #hud）左边缘 x（归一化）。</summary>
+        public float TimeBandX0;
+
+        /// <summary>倒计时舱右边缘 x（归一化）。</summary>
+        public float TimeBandX1;
 
         /// <summary>状态条右边缘 x（1 = 贴右）。</summary>
         public float StatusX;
@@ -49,7 +89,7 @@ namespace PoseSnake.UI
     /// <summary>
     /// 纯 C# 的界面尺寸 / 缩放 / 结算对位数学（不依赖 UnityEngine）。
     /// 玩法职责：
-    ///   · 参考分辨率 1920×1080 的固定尺寸与边距；
+    ///   · 参考分辨率 1920×1080 的固定尺寸与边距（HUD 的每一项都对着 Web 原版 style.css 的 px 值）；
     ///   · 逻辑像素 = 设备像素 / uiScale（约束：uiScale = min(w/1920, h/1080)），再交给相机视口；
     ///   · 结算成绩牌 8 个格子的中心必须与舞台 8 根蛇柱对齐（Web 用 --result-rows-w 做的同一件事）。
     /// </summary>
@@ -61,50 +101,172 @@ namespace PoseSnake.UI
         /// <summary>参考分辨率高。</summary>
         public const float RefH = 1080f;
 
-        /// <summary>屏幕四边安全边距。</summary>
+        /// <summary>屏幕四边安全边距（标题 / 设置 / 启动层用；界面带另有一套 Web 的 --arena-safe-x）。</summary>
         public const float Edge = 24f;
 
-        /// <summary>顶部界面带高度（镜像框 + 时间 + 名次都在这条带里）。</summary>
-        public const float BandH = 148f;
+        // ------------------------------------------------------------------
+        // 界面带（Web style.css 2181-2690：--ui-h / --arena-safe-x / --safe / --ui-cam-w / --ui-rank-w）
+        // ------------------------------------------------------------------
 
-        /// <summary>镜像框宽。</summary>
-        public const float MirrorW = 240f;
+        /// <summary>
+        /// 顶部界面带高度 = Web <c>--ui-h: 200px</c>。
+        /// 原版 <c>#arena { top: var(--ui-h) }</c>，界面带是**整屏宽、实底、物理占位**的一条，
+        /// 战场只在它下面渲染；本工程相机视口仍铺满全屏（Presentation 不归 UI 管），
+        /// 所以这里先用 200px 实底带把画面上沿物理遮住，等相机视口按这条线收缩后战场可视区才与 Web 完全一致。
+        /// </summary>
+        public const float BandH = 200f;
 
-        /// <summary>镜像框高。</summary>
-        public const float MirrorH = 118f;
+        /// <summary>界面带左右内边距 = Web <c>--arena-safe-x: 90px</c>。</summary>
+        public const float SafeX = 90f;
 
-        /// <summary>剩余时间块宽。</summary>
-        public const float TimeW = 320f;
+        /// <summary>悬浮控件安全边距 = Web <c>--safe: clamp(18px, 2.4vw, 44px)</c> 在 1920 宽下的上界。</summary>
+        public const float Safe = 44f;
 
-        /// <summary>剩余时间块高。</summary>
-        public const float TimeH = 92f;
+        /// <summary>单人三栏栅格间距 = Web <c>column-gap: 18px</c>。</summary>
+        public const float BandGap = 18f;
 
-        /// <summary>名次块宽。</summary>
-        public const float RankW = 220f;
+        /// <summary>双人五栏栅格间距 = Web <c>body[data-split="2"] column-gap: 14px</c>。</summary>
+        public const float BandGapSplit = 14f;
 
-        /// <summary>名次块高。</summary>
-        public const float RankH = 62f;
+        /// <summary>单人左栏宽 = Web <c>--ui-side: 340px</c>。</summary>
+        public const float CamColW = 340f;
 
-        /// <summary>道具条宽。</summary>
+        /// <summary>单人右栏宽 = Web <c>--ui-rank-w: 300px</c>。</summary>
+        public const float RankColW = 300f;
+
+        /// <summary>双人左右内边距 = Web <c>body[data-split="2"] padding: 0 56px</c>。</summary>
+        public const float SplitSafeX = 56f;
+
+        /// <summary>双人名次栏宽 = Web <c>body[data-split="2"] --ui-rank-w: 250px</c>。</summary>
+        public const float SplitRankColW = 250f;
+
+        /// <summary>镜像框宽 = Web <c>--ui-cam-w: 320px</c>（单人）。</summary>
+        public const float MirrorW = 320f;
+
+        /// <summary>镜像框高 = 320 × 0.5625 = 180（16:9；Web <c>height: calc(var(--ui-cam-w) * 0.5625)</c>）。</summary>
+        public const float MirrorH = 180f;
+
+        /// <summary>双人镜像框宽 = Web <c>body[data-split="2"] --ui-cam-w: 268px</c>。</summary>
+        public const float SplitMirrorW = 268f;
+
+        /// <summary>双人镜像框高 = 268 × 0.5625 = 150.75。</summary>
+        public const float SplitMirrorH = 150.75f;
+
+        /// <summary>剩余时间块宽（原版 #hud 占满中间栏；这里取够放下 120px 数字的宽度，居中摆放不受影响）。</summary>
+        public const float TimeW = 520f;
+
+        /// <summary>倒计时舱高 = Web <c>#uiBar #hud height: 150px</c>。</summary>
+        public const float TimeH = 150f;
+
+        /// <summary>剩余时间数字字号 = Web <c>#uiBar #hud .stat .v 120px/900</c>。</summary>
+        public const int TimeValueSize = 120;
+
+        /// <summary>「剩余」字号 = Web <c>#uiBar #hud .stat .k 36px/700</c>。</summary>
+        public const int TimeKeySize = 36;
+
+        /// <summary>双人档倒计时数字字号 = Web <c>body[data-split="2"] .stat .v 96px</c>。</summary>
+        public const int TimeValueSizeSplit = 96;
+
+        /// <summary>双人档「剩余」字号 = Web <c>body[data-split="2"] .stat .k 28px</c>。</summary>
+        public const int TimeKeySizeSplit = 28;
+
+        /// <summary>名次块宽（单人）= Web <c>--ui-rank-w: 300px</c>。</summary>
+        public const float RankW = 300f;
+
+        /// <summary>名次块高 = Web <c>.rank-block height: 150px</c>。</summary>
+        public const float RankH = 150f;
+
+        /// <summary>名次数字字号 = Web <c>.rank-v 96px/900</c>。</summary>
+        public const int RankValueSize = 96;
+
+        /// <summary>名次标题字号 = Web <c>.rank-k 36px/700</c>。</summary>
+        public const int RankKeySize = 36;
+
+        /// <summary>「共 N 位玩家」字号 = Web <c>.rank-total 24px</c>。</summary>
+        public const int RankTotalSize = 24;
+
+        /// <summary>双人档名次数字字号 = Web <c>body[data-split="2"] .rank-v 66px</c>。</summary>
+        public const int RankValueSizeSplit = 66;
+
+        /// <summary>双人档名次标题字号 = Web <c>body[data-split="2"] .rank-k 24px</c>。</summary>
+        public const int RankKeySizeSplit = 24;
+
+        /// <summary>双人档「共 N 位玩家」字号 = Web <c>body[data-split="2"] .rank-total 19px</c>。</summary>
+        public const int RankTotalSizeSplit = 19;
+
+        /// <summary>名次升降箭头字号 = Web <c>.rank-arrow 36px/900</c>。</summary>
+        public const int ArrowSize = 36;
+
+        /// <summary>双人档箭头字号（按名次数字同比例缩一档）。</summary>
+        public const int ArrowSizeSplit = 26;
+
+        /// <summary>实时榜单宽 = Web <c>.leaderboard</c> TV skin <c>width: 226px</c>。</summary>
+        public const float LeaderW = 226f;
+
+        /// <summary>实时榜单单行高（原版 .lb-row 12px 字 + padding 4/6 + 行距 3 ≈ 17px）。</summary>
+        public const float LeaderRowH = 17f;
+
+        /// <summary>实时榜单表头高（原版 .lb-head 10px 字 + margin-bottom 7px + 上内边距 11px 的一半）。</summary>
+        public const float LeaderHeadH = 22f;
+
+        /// <summary>
+        /// 实时榜单距屏幕上沿。原版 <c>.leaderboard { top: calc(var(--safe) + 204px) }</c>：204 是那条规则的偏移量，
+        /// 在 1920 宽下 --safe = 44，实际落点是 248。审计口径给了「top: 204px」，
+        /// 这里按 204 落地（= 界面带 200 的下沿 + 4），一个常量就能改成 248。
+        /// </summary>
+        public const float LeaderTop = 204f;
+
+        /// <summary>榜单上内边距（Web <c>.leaderboard padding: 11px 12px 10px</c>）。</summary>
+        public const float LeaderPadTop = 10f;
+
+        /// <summary>榜单下内边距。</summary>
+        public const float LeaderPadBottom = 11f;
+
+        /// <summary>榜单左右内边距（Web padding 12px；行内再各留 6px）。</summary>
+        public const float LeaderPadX = 12f;
+
+        /// <summary>榜单总高 = 上内边距 + 表头 + rows 行 + 下内边距。</summary>
+        public static float LeaderHeight(int rows)
+        {
+            int n = rows < 0 ? 0 : rows;
+            return LeaderPadTop + LeaderHeadH + LeaderRowH * n + LeaderPadBottom;
+        }
+
+        /// <summary>榜单表头字号 = Web <c>.lb-head 10px</c>。</summary>
+        public const int LeaderHeadSize = 10;
+
+        /// <summary>榜单时间字号 = Web <c>.lb-head span:last-child 12px</c>。</summary>
+        public const int LeaderTimeSize = 12;
+
+        /// <summary>榜单行字号 = Web <c>.lb-row 12px</c>。</summary>
+        public const int LeaderRowSize = 12;
+
+        /// <summary>榜单性格标签字号 = Web <c>.lb-row .lb-style 10px</c>。</summary>
+        public const int LeaderStyleSize = 10;
+
+        /// <summary>榜单玩家徽标字号（1P / 2P，原版没有，分屏时才出现）。</summary>
+        public const int LeaderBadgeSize = 9;
+
+        /// <summary>小地图宽 = Web <c>render.js drawMinimap const W = 208</c>。</summary>
+        public const float MinimapW = 208f;
+
+        /// <summary>小地图高 = 208 × (worldH / worldW) = 117（世界 4800×2700，恰好 16:9）。</summary>
+        public const float MinimapH = 117f;
+
+        /// <summary>小地图左边距 = Web <c>drawMinimap const x = 22</c>。</summary>
+        public const float MinimapLeft = 22f;
+
+        /// <summary>小地图下边距 = Web <c>drawMinimap y = cssH - H - 30</c>。</summary>
+        public const float MinimapBottom = 30f;
+
+        /// <summary>小地图标题行高（原版画在小地图上方 10px 处的那行「3×3 地图」）。</summary>
+        public const float MinimapHeadH = 16f;
+
+        /// <summary>道具条宽（右下角「加速 / 磁铁」小条）。</summary>
         public const float BuffW = 204f;
 
         /// <summary>单枚道具条高。</summary>
         public const float BuffH = 30f;
-
-        /// <summary>小地图宽（4800:2700 = 16:9）。</summary>
-        public const float MinimapW = 220f;
-
-        /// <summary>小地图高。</summary>
-        public const float MinimapH = 124f;
-
-        /// <summary>实时榜单宽。</summary>
-        public const float LeaderW = 348f;
-
-        /// <summary>实时榜单单行高。</summary>
-        public const float LeaderRowH = 30f;
-
-        /// <summary>实时榜单表头高。</summary>
-        public const float LeaderHeadH = 28f;
 
         /// <summary>局内信息卡宽（展开时）。</summary>
         public const float InfoW = 430f;
@@ -114,6 +276,16 @@ namespace PoseSnake.UI
 
         /// <summary>底部按键提示条高。</summary>
         public const float PadH = 40f;
+
+        /// <summary>底部按键条左边距 = Web <c>.pad-bar left: calc(var(--safe) + 230px)</c>。</summary>
+        public const float PadBarLeft = 274f;
+
+        /// <summary>底部按键条下边距 = Web <c>.pad-bar bottom: var(--safe)</c>。</summary>
+        public const float PadBarBottom = 44f;
+
+        /// <summary>状态条尺寸（右上角「键盘模式 / 已暂停」小胶囊，原版没有，本工程放在界面带下方左侧）。</summary>
+        public const float StatusW = 240f;
+        public const float StatusH = 28f;
 
         /// <summary>标题画面主面板宽。</summary>
         public const float TitlePanelW = 980f;
@@ -198,7 +370,12 @@ namespace PoseSnake.UI
             return Math.Min(width, height) <= 620f;
         }
 
-        /// <summary>单人 / 双人的 HUD 布局（双人全部左右镜像；单人隐藏 2P 元素）。</summary>
+        /// <summary>
+        /// 单人 / 双人的 HUD 布局。栅格与 Web 原版一一对应：
+        ///   单人 = <c>340px | minmax(0,1fr) | 300px</c>，column-gap 18，padding 0 90；
+        ///   双人 = <c>268 | 250 | 1fr | 250 | 268</c>，column-gap 14，padding 0 56。
+        /// 全部按「左上角为原点、箭头右/下为正」的原版 px 算好后，再换成锚点归一化坐标。
+        /// </summary>
         public static HudLayout Hud(int playerCount)
         {
             int n = playerCount >= 2 ? 2 : 1;
@@ -209,21 +386,57 @@ namespace PoseSnake.UI
             h.ShowMirror2 = h.Split;
             h.ShowRank2 = h.Split;
             h.ShowBuff2 = h.Split;
-            h.TimeX = 0.5f;
-            h.StatusX = 1f - Edge / RefW;
-            h.Mirror1X = (Edge + MirrorW * 0.5f) / RefW;
-            h.Mirror2X = 1f - h.Mirror1X;
+            h.StatusX = 1f - Safe / RefW;
+
             if (h.Split)
             {
-                // 双人：[镜像1][1P 名次][时间][2P 名次][镜像2]，严格左右镜像
-                h.Rank1X = 0.30f;
-                h.Rank2X = 0.70f;
+                h.SafeX = SplitSafeX;
+                h.Gap = BandGapSplit;
+                h.MirrorW = SplitMirrorW;
+                h.MirrorH = SplitMirrorH;
+                h.RankColW = SplitRankColW;
+                h.TimeKeySize = TimeKeySizeSplit;
+                h.TimeValueSize = TimeValueSizeSplit;
+                h.RankKeySize = RankKeySizeSplit;
+                h.RankValueSize = RankValueSizeSplit;
+                h.RankTotalSize = RankTotalSizeSplit;
+                h.ArrowSize = ArrowSizeSplit;
+
+                // 五栏：cam | rank | 1fr | rank2 | cam2 —— 两侧镜像框贴边，名次靠着中间倒计时
+                float left = h.SafeX;
+                float col = h.MirrorW + h.Gap + h.RankColW + h.Gap;
+                h.Mirror1X = (left + h.MirrorW * 0.5f) / RefW;
+                h.Rank1X = (left + h.MirrorW + h.Gap + h.RankColW * 0.5f) / RefW;
+                h.Mirror2X = 1f - h.Mirror1X;
+                h.Rank2X = 1f - h.Rank1X;
+                h.TimeBandX0 = (left + col) / RefW;
+                h.TimeBandX1 = 1f - h.TimeBandX0;
             }
             else
             {
-                h.Rank1X = (RefW - Edge - RankW * 0.5f) / RefW;
+                h.SafeX = SafeX;
+                h.Gap = BandGap;
+                h.MirrorW = MirrorW;
+                h.MirrorH = MirrorH;
+                h.RankColW = RankColW;
+                h.TimeKeySize = TimeKeySize;
+                h.TimeValueSize = TimeValueSize;
+                h.RankKeySize = RankKeySize;
+                h.RankValueSize = RankValueSize;
+                h.RankTotalSize = RankTotalSize;
+                h.ArrowSize = ArrowSize;
+
+                // 三栏：cam(340) | 1fr | rank(300)。中间栏从「左栏宽 = --ui-side 340」后开始，
+                // 不是从镜像框宽 320 后开始（320 只是 cam-box，栏里还留 20 的余量）。
+                h.Mirror1X = (h.SafeX + h.MirrorW * 0.5f) / RefW;
+                h.Rank1X = (RefW - h.SafeX - h.RankColW * 0.5f) / RefW;
+                h.Mirror2X = h.Mirror1X;
                 h.Rank2X = h.Rank1X;
+                h.TimeBandX0 = (h.SafeX + CamColW + h.Gap) / RefW;
+                h.TimeBandX1 = (RefW - h.SafeX - h.RankColW - h.Gap) / RefW;
             }
+
+            h.TimeX = (h.TimeBandX0 + h.TimeBandX1) * 0.5f;
             return h;
         }
 
@@ -257,10 +470,10 @@ namespace PoseSnake.UI
             return (lanes - 1) * columnWidth / viewWidth;
         }
 
-        /// <summary>提示条 / success toast 的居中 y（距底部）。</summary>
+        /// <summary>提示条 / success toast 的居中 y（距底部；压在按键条上方，两者不重叠）。</summary>
         public static float ToastY()
         {
-            return Edge + PadH + 14f;
+            return PadBarBottom + PadH + 10f;
         }
     }
 }

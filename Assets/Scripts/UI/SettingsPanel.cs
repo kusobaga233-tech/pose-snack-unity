@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using UnityEngine;
 using UnityEngine.UI;
+using PoseSnake.Audio;
 using PoseSnake.Config;
 using PoseSnake.Input;
 using PoseSnake.Presentation;
@@ -58,6 +59,9 @@ namespace PoseSnake.UI
         private Text _logCount;
         private Toggle _logToggle;
         private Toggle _headStyleToggle;
+        /// <summary>「静音」开关（全部音效 + BGM；状态存在 PlayerPrefs，见 <see cref="Sfx.MutePrefKey"/>）。</summary>
+        private Toggle _muteToggle;
+        private Text _muteState;
         private Text _aiReadout;
         private Text _speedReadout;
         private Text _centerXReadout;
@@ -239,6 +243,9 @@ namespace PoseSnake.UI
             AddSection(content, ref y, "角色");
             AddSkinRow(content, ref y);
 
+            AddSection(content, ref y, "声音");
+            AddSoundRow(content, ref y);
+
             AddSection(content, ref y, "体感识别诊断");
             _poseState = UiKit.NewText("PoseState", content, "未启动", 11, UiKit.TextDim, TextAnchor.MiddleLeft);
             UiKit.Place(_poseState.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, y), new Vector2(560f, 20f));
@@ -366,6 +373,60 @@ namespace PoseSnake.UI
             Text label = UiKit.NewText("Label", row, "NPC 蛇头造型（随机、不重复）", 12, UiKit.TextMain, TextAnchor.MiddleLeft);
             UiKit.Place(label.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(28f, 0f), new Vector2(400f, 18f));
             y -= 30f;
+        }
+
+        /// <summary>
+        /// 「声音」行：「静音」开关（写法照 <see cref="AddLogRow"/>：勾选框 + 标签 + 右侧状态字）。
+        /// 玩法职责：只写 <see cref="Sfx.SetMuted"/>（音效与 BGM 一起静，并立刻落盘到
+        /// <c>PlayerPrefs.poseSnakeMute</c>），面板与 <see cref="Sfx"/> 之间没有别的状态；
+        /// 打开面板时由 <see cref="SyncFromStores"/> 把开关同步回存档值（别的入口改过静音也不会显示错）。
+        /// </summary>
+        private void AddSoundRow(RectTransform content, ref float y)
+        {
+            RectTransform row = UiKit.NewRect("SoundRow", content);
+            UiKit.Place(row, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, y), new Vector2(560f, 26f));
+            _muteToggle = UiKit.NewToggle("MuteToggle", row, Sfx.Muted, UiKit.Cyan);
+            UiKit.Place((RectTransform)_muteToggle.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(20f, 20f));
+            if (_nav != null) _nav.BindToggle(UiScreenId.Settings, UiNavSpec.SettingsMute, _muteToggle);
+            _muteToggle.onValueChanged.AddListener(delegate(bool on)
+            {
+                if (_syncing) return;
+                Sfx.SetMuted(on);
+                SyncMuteToggle();
+                // 取消静音时补一声确认音：玩家按下的这一下就能听见"回来了"（静音方向没有声音可放）
+                if (!on) Sfx.Play(SfxId.UiClick);
+                Emit(on ? "音效：已静音（音效与 BGM 一起静，下次启动保持）" : "音效：已开启");
+            });
+            Text label = UiKit.NewText("Label", row, "静音（全部音效与 BGM）", 12, UiKit.TextMain, TextAnchor.MiddleLeft);
+            UiKit.Place(label.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(28f, 0f), new Vector2(260f, 18f));
+            _muteState = UiKit.NewText("State", row, "有声", 11, UiKit.Lime, TextAnchor.MiddleRight);
+            UiKit.Place(_muteState.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), Vector2.zero, new Vector2(120f, 18f));
+            y -= 30f;
+
+            Text desc = UiKit.NewText("Desc", content, "关掉后所有音效与 BGM 一起静音；开关存在本地（PlayerPrefs.poseSnakeMute），下次启动保持",
+                10, new Color(0.62f, 0.75f, 0.84f, 0.62f), TextAnchor.MiddleLeft);
+            UiKit.Place(desc.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, y), new Vector2(560f, 14f));
+            y -= 18f;
+
+            SyncMuteToggle();
+        }
+
+        /// <summary>把开关与右侧状态字同步到 <see cref="Sfx.Muted"/>（打开面板 / 切换 / 外部改动都走这一处）。</summary>
+        private void SyncMuteToggle()
+        {
+            bool muted = Sfx.Muted;
+            if (_muteToggle != null)
+            {
+                _syncing = true;
+                _muteToggle.isOn = muted;
+                _syncing = false;
+                UiKit.SyncToggle(_muteToggle);
+            }
+            if (_muteState != null)
+            {
+                _muteState.text = muted ? "已静音" : "有声";
+                _muteState.color = muted ? UiKit.Danger : UiKit.Lime;
+            }
         }
 
         /// <summary>
@@ -681,6 +742,7 @@ namespace PoseSnake.UI
             }
             RefreshSkinRow();
             SyncLogToggle();
+            SyncMuteToggle();
             _syncing = false;
             RefreshReadouts();
         }

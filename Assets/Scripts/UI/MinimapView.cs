@@ -6,19 +6,35 @@ namespace PoseSnake.UI
 {
     /// <summary>
     /// 左下角小地图：3×3 九屏分区 + 8 条蛇的位置点 + 当前视野框。
+    /// 尺寸 / 位置 / 配色口径 = Web 原版 <c>render.js drawMinimap</c>：W = 208、H = 208 × (worldH/worldW) = 117（16:9）、
+    /// 左边距 22、距屏幕底 30，标题「3×3 地图」10px 画在框上方；玩家点是白绿大点 + 呼吸圈，AI 是本色小点。
     /// 玩法职责：9 屏世界里玩家只看得到一屏，没有小地图就会迷路；视野框让玩家知道自己正站在大地图的哪一格。
     /// 数据全部来自 <see cref="HudModel"/>（位置是 RosterSnapshot 的蛇头，视野框是 Boot 从 CameraRig 转好的模拟矩形），
     /// 本类只做「模拟坐标 → 小地图像素」的一次线性缩放，不碰世界。
+    /// **已知缺口（需要 HudModel 补数据才能画）**：原版还会画食物点（抽稀 i+=2 的 1.6px 米黄点）与道具点（3.4px 本色方块），
+    /// 但 <see cref="HudModel"/> 刻意不读 GameWorld.Foods / Powerups，本类拿不到点位数据；
+    /// 需要的接口见交付报告（HudModel 增加 Food/Powerup 点快照即可，画点逻辑已在本类留好布局位）。
     /// </summary>
     public sealed class MinimapView
     {
         private const int MaxDots = HudModel.MaxRows;
         private const int MaxFrameEdges = 8;
 
+        /// <summary>玩家点直径（Web drawMinimap：r 3.4 → 直径约 6.8）。</summary>
+        private const float PlayerDotSize = 7f;
+
+        /// <summary>AI 点直径（Web：r 2.4 → 直径约 4.8）。</summary>
+        private const float AiDotSize = 5f;
+
+        /// <summary>玩家呼吸圈直径（Web：r + 3 的描边圈 → 直径约 12.8）。</summary>
+        private const float PlayerRingSize = 13f;
+
         private RectTransform _root;
         private RectTransform _map;
+        private float _mapW;
+        private float _mapH;
         private readonly Image[] _dots = new Image[MaxDots];
-        private readonly Image[] _halos = new Image[MaxDots];
+        private readonly Image[] _rings = new Image[MaxDots];
         private readonly Image[] _frameEdges = new Image[MaxFrameEdges];
         private Color[] _dotColors = new Color[MaxDots];
 
@@ -28,61 +44,105 @@ namespace PoseSnake.UI
             get { return _root; }
         }
 
-        /// <summary>建小地图（尺寸固定 220×142：标题 18 + 地图 124）。</summary>
+        /// <summary>建小地图（208×117 + 上方 16px 标题）。</summary>
         public void Build(RectTransform parent)
         {
             _root = UiKit.NewRect("Minimap", parent);
-            _root.sizeDelta = new Vector2(UiLayout.MinimapW, UiLayout.MinimapH + 18f);
+            _root.sizeDelta = new Vector2(UiLayout.MinimapW, UiLayout.MinimapH + UiLayout.MinimapHeadH);
 
             Text head = UiKit.NewText("Head", _root, UiTexts.MinimapHead, 10,
-                new Color(0.59f, 0.82f, 0.92f, 0.68f), TextAnchor.MiddleLeft);
-            UiKit.Place(head.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(160f, 16f));
+                new Color(0.59f, 0.82f, 0.92f, 0.65f), TextAnchor.MiddleLeft);
+            UiKit.Place(head.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero,
+                new Vector2(160f, UiLayout.MinimapHeadH));
 
-            Image panel = UiKit.NewPanel("Panel", _root, new Color(0.02f, 0.047f, 0.094f, 0.88f));
+            // 底板 + 描边（Web：rgba(5,12,24,.84) 底 + rgba(86,232,255,.32) 1px 边）
+            Image panel = UiKit.NewPanel("Panel", _root, new Color(0.02f, 0.047f, 0.094f, 0.88f), 3);
             UiKit.Place(panel.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 0f), Vector2.zero,
                 new Vector2(UiLayout.MinimapW, UiLayout.MinimapH));
-            Image border = UiKit.NewPanel("Border", panel.transform, new Color(0.337f, 0.910f, 1f, 0.26f));
+            Image border = UiKit.NewPanel("Border", panel.transform, new Color(0.337f, 0.910f, 1f, 0.32f), 3);
             UiKit.Stretch(border.rectTransform);
             Image inner = UiKit.NewPanel("Inner", border.transform, new Color(0.031f, 0.086f, 0.157f, 0.9f));
-            UiKit.Stretch(inner.rectTransform, 1.5f, 1.5f, 1.5f, 1.5f);
+            UiKit.Stretch(inner.rectTransform, 1f, 1f, 1f, 1f);
 
             _map = UiKit.NewRect("Map", inner.transform);
             UiKit.Stretch(_map, 0f, 0f, 0f, 0f);
+            _mapW = UiLayout.MinimapW - 2f;
+            _mapH = UiLayout.MinimapH - 2f;
 
-            // 3×3 分区线（2 竖 + 2 横）
-            Color grid = new Color(0.337f, 0.910f, 1f, 0.14f);
+            // 3×3 分区线（Web 用 CONFIG.world.tileW/tileH 画的分屏网格）
+            Color grid = new Color(0.337f, 0.910f, 1f, 0.13f);
             for (int i = 1; i < GameConfig.World.TilesX; i++)
             {
                 Image line = UiKit.NewLine("V" + i, _map, grid);
-                float x = UiLayout.MinimapW * i / GameConfig.World.TilesX;
-                UiKit.Place(line.rectTransform, new Vector2(0f, 1f), new Vector2(0.5f, 1f), new Vector2(x, 0f), new Vector2(1f, UiLayout.MinimapH));
+                float x = _mapW * i / GameConfig.World.TilesX;
+                UiKit.Place(line.rectTransform, new Vector2(0f, 1f), new Vector2(0.5f, 1f),
+                    new Vector2(x, 0f), new Vector2(1f, _mapH));
             }
             for (int j = 1; j < GameConfig.World.TilesY; j++)
             {
                 Image line = UiKit.NewLine("H" + j, _map, grid);
-                float y = UiLayout.MinimapH * j / GameConfig.World.TilesY;
-                UiKit.Place(line.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 0.5f), new Vector2(0f, -y), new Vector2(UiLayout.MinimapW, 1f));
+                float y = _mapH * j / GameConfig.World.TilesY;
+                UiKit.Place(line.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 0.5f),
+                    new Vector2(0f, -y), new Vector2(_mapW, 1f));
             }
 
-            // 视野框：两块视口 × 4 条边
-            Color frameColor = new Color(1f, 1f, 1f, 0.55f);
+            // 视野框：两块视口 × 4 条边（Web：1px 白 0.5）
+            Color frameColor = new Color(1f, 1f, 1f, 0.5f);
             for (int i = 0; i < MaxFrameEdges; i++)
             {
                 _frameEdges[i] = UiKit.NewLine("Frame" + i, _map, frameColor);
                 _frameEdges[i].enabled = false;
             }
 
-            // 蛇的位置：光晕 + 实点（玩家光晕更大，AI 只有小点）
+            // 蛇的位置：玩家 = 白绿实点 + 电光绿呼吸圈（Web r 3.4 + 描边 r+3），AI = 本色小点（r 2.4）
+            Sprite ringSprite = RingSprite();
             for (int i = 0; i < MaxDots; i++)
             {
-                _halos[i] = UiKit.NewImage("Halo" + i, _map, UiKit.CircleSprite(), new Color(1f, 1f, 1f, 0.18f));
-                _halos[i].rectTransform.sizeDelta = new Vector2(16f, 16f);
-                _halos[i].enabled = false;
+                _rings[i] = UiKit.NewImage("Ring" + i, _map, ringSprite, new Color(0.714f, 1f, 0.341f, 0.85f));
+                _rings[i].rectTransform.sizeDelta = new Vector2(PlayerRingSize, PlayerRingSize);
+                _rings[i].enabled = false;
                 _dots[i] = UiKit.NewImage("Dot" + i, _map, UiKit.CircleSprite(), Color.white);
-                _dots[i].rectTransform.sizeDelta = new Vector2(6f, 6f);
+                _dots[i].rectTransform.sizeDelta = new Vector2(AiDotSize, AiDotSize);
                 _dots[i].enabled = false;
                 _dotColors[i] = Color.white;
             }
+        }
+
+        private static Sprite _ringSprite;
+
+        /// <summary>
+        /// 空心圆环贴图（Web 小地图里玩家那圈 1.4px 描边）：UiKit.CircleSprite 是实心圆，
+        /// 直接拿它放大画「呼吸圈」会变成一大坨实心绿，所以这里单独生成一张圆环。
+        /// </summary>
+        private static Sprite RingSprite()
+        {
+            if (_ringSprite != null) return _ringSprite;
+            const int size = 64;
+            float half = size * 0.5f;
+            float outer = half - 1f;
+            float inner = outer - 7f;          // 7/64 ≈ 11% → 13px 显示时约 1.4px 描边
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.hideFlags = HideFlags.DontSave;
+            Color32[] px = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x + 0.5f - half;
+                    float dy = y + 0.5f - half;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(outer - d + 0.5f) * Mathf.Clamp01(d - inner + 0.5f);
+                    px[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
+                }
+            }
+            tex.SetPixels32(px);
+            tex.Apply(false, false);
+            _ringSprite = Sprite.Create(tex, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f);
+            _ringSprite.name = "ui_ring";
+            _ringSprite.hideFlags = HideFlags.DontSave;
+            return _ringSprite;
         }
 
         /// <summary>每帧刷新位置点与视野框（纯位置写入，不产生 GC）。</summary>
@@ -90,8 +150,8 @@ namespace PoseSnake.UI
         {
             if (_root == null || model == null) return;
 
-            float scaleX = UiLayout.MinimapW / GameConfig.World.Width;
-            float scaleY = UiLayout.MinimapH / GameConfig.World.Height;
+            float scaleX = _mapW / GameConfig.World.Width;
+            float scaleY = _mapH / GameConfig.World.Height;
 
             int n = model.RowCount < MaxDots ? model.RowCount : MaxDots;
             for (int i = 0; i < MaxDots; i++)
@@ -100,27 +160,26 @@ namespace PoseSnake.UI
                 if (!show)
                 {
                     if (_dots[i].enabled) _dots[i].enabled = false;
-                    if (_halos[i].enabled) _halos[i].enabled = false;
+                    if (_rings[i].enabled) _rings[i].enabled = false;
                     continue;
                 }
 
                 HudRow row = model.Rows[i];
                 float x = row.Position.x * scaleX;
                 float y = row.Position.y * scaleY;
-                PlaceAt(_dots[i], x, y, row.IsPlayer ? 8f : 6f);
-                if (_dotColors[i] != row.Color)
+                PlaceAt(_dots[i], x, y, row.IsPlayer ? PlayerDotSize : AiDotSize);
+
+                // 玩家点固定白绿（Web #EAFFC9），AI 用本色 —— 小地图上一眼分得出「哪个是我」
+                Color want = row.IsPlayer ? new Color(0.918f, 1f, 0.788f, 1f) : row.Color;
+                if (_dotColors[i] != want)
                 {
-                    _dotColors[i] = row.Color;
-                    _dots[i].color = row.Color;
+                    _dotColors[i] = want;
+                    _dots[i].color = want;
                 }
 
-                bool halo = row.IsPlayer;
-                if (_halos[i].enabled != halo) _halos[i].enabled = halo;
-                if (halo)
-                {
-                    PlaceAt(_halos[i], x, y, 17f);
-                    _halos[i].color = new Color(row.Color.r, row.Color.g, row.Color.b, 0.22f);
-                }
+                bool ring = row.IsPlayer;
+                if (_rings[i].enabled != ring) _rings[i].enabled = ring;
+                if (ring) PlaceAt(_rings[i], x, y, PlayerRingSize);
             }
 
             DrawView(0, model.ViewRect0, scaleX, scaleY, model.ViewCount > 0);
@@ -136,10 +195,10 @@ namespace PoseSnake.UI
                 return;
             }
 
-            float x0 = Mathf.Clamp(rectSim.xMin * scaleX, 0f, UiLayout.MinimapW);
-            float x1 = Mathf.Clamp(rectSim.xMax * scaleX, 0f, UiLayout.MinimapW);
-            float y0 = Mathf.Clamp(rectSim.yMin * scaleY, 0f, UiLayout.MinimapH);
-            float y1 = Mathf.Clamp(rectSim.yMax * scaleY, 0f, UiLayout.MinimapH);
+            float x0 = Mathf.Clamp(rectSim.xMin * scaleX, 0f, _mapW);
+            float x1 = Mathf.Clamp(rectSim.xMax * scaleX, 0f, _mapW);
+            float y0 = Mathf.Clamp(rectSim.yMin * scaleY, 0f, _mapH);
+            float y1 = Mathf.Clamp(rectSim.yMax * scaleY, 0f, _mapH);
             float w = Mathf.Max(1f, x1 - x0);
             float h = Mathf.Max(1f, y1 - y0);
 

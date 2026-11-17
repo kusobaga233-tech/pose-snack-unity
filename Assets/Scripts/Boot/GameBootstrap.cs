@@ -10,7 +10,9 @@ namespace PoseSnake.Boot
     ///   · 建一个常驻宿主节点（DontDestroyOnLoad），挂上 <see cref="GameLoop"/> 并**按序装配**：
     ///     世界 → 表现层 → UI → 输入（顺序写在 GameLoop.Assemble 里，入口只负责触发）；
     ///   · 生命周期与资源释放由 GameLoop 持有（OnDestroy / 退出时 presenter.Dispose + ui.Dispose + 输入源 Dispose + 日志导出）；
-    ///   · 重复进 Play（关闭域重载）或场景里已经有 GameLoop 时不重复建节点。
+    ///   · 重复进 Play（关闭域重载）或场景里已经有 GameLoop 时不重复建节点；
+    ///   · **仅编辑器**：Play 期间改 .cs 触发域重载后（GameLoop 变成半初始化空壳），由
+    ///     <see cref="EditorRebuildIfNeeded"/> 清掉上一轮运行时根节点并原地重新装配（真机不编译这段）。
     /// 不做：不建 Camera / Canvas / EventSystem（presenter 与 UiRoot 各自会建），不写 .unity / .meta。
     /// </summary>
     public static class GameBootstrap
@@ -37,11 +39,26 @@ namespace PoseSnake.Boot
 
             if (_host != null) return;   // 已经装配过
 
-            // 场景里已经手动放了 GameLoop（调试 / 复用）时不再建第二个宿主，但装配照样要跑
+            // 场景里已经手动放了 GameLoop（调试 / 复用）时不再建第二个宿主，但装配照样要跑。
             GameLoop existing = UnityEngine.Object.FindObjectOfType<GameLoop>();
+#if UNITY_EDITOR
+            if (existing == null && Application.isEditor)
+            {
+                // Play 期间改 .cs 的域重载会把这个入口**再跑一遍**：驻留宿主是运行时建的、带
+                // HideFlags.DontSave，个别版本里 FindObjectOfType 不一定命中，这里按名字再找一次。
+                GameObject hostGo;
+                existing = FindHostLoop(out hostGo);
+            }
+#endif
             if (existing != null)
             {
                 _host = existing.gameObject;
+#if UNITY_EDITOR
+                // 域重载后上一轮的表现层 / UI / 特效根节点还活在合法场景里（PurgeOrphanedRuntimeObjects 只清孤儿），
+                // 先按运行时自己的节点名清掉，再让同一个 GameLoop 重建 —— 否则会建出第二套相机 / 画布。
+                // 仅编辑器；第一次进 Play（场景里就摆着 GameLoop 的调试路径）时这里什么都清不到。
+                if (Application.isEditor && !existing.IsAssembled) PurgeStaleRuntimeRoots(existing.gameObject);
+#endif
                 existing.Assemble();
                 Debug.Log("[Boot] 场景里已有 GameLoop：" + existing.gameObject.name + "，直接装配");
                 return;
@@ -66,6 +83,97 @@ namespace PoseSnake.Boot
         {
             _host = null;
         }
+
+#if UNITY_EDITOR
+        // ------------------------------------------------------------------
+        // 编辑器：Play 期间改 .cs 触发域重载后的重新装配
+        // （真机不存在域重载，整段不参与打包；每一处入口都还有 Application.isEditor 兜底。）
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 每次脚本加载（含 **Play 期间改 .cs 触发的域重载**）都会跑一次：当时正在 Play 就排一拍，
+        /// 等场景对象都恢复后交给 <see cref="EditorRebuildIfNeeded"/> 判定要不要重建装配。
+        /// 正常进 Play 时这里也会排一次，但那时 Launch（AfterSceneLoad）已经装配完毕、IsAssembled 为真 → 直接跳过，
+        /// 所以不会和 Launch 抢着装配。
+        /// </summary>
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void EditorScheduleRebuildAfterReload()
+        {
+            if (!Application.isEditor) return;
+            if (!UnityEditor.EditorApplication.isPlaying) return;
+            UnityEditor.EditorApplication.delayCall += EditorRebuildIfNeeded;
+        }
+
+        /// <summary>
+        /// 域重载后把**半初始化**的 GameLoop 重新装配起来（GameLoop 的 1 Hz 自愈路径也会调它；幂等）。
+        /// 为什么不能直接 <c>Assemble()</c>：域重载只清托管字段，上一轮建出来的运行时根节点
+        /// （PoseSnakePresentation / PoseSnakeUI / EventSystem / FxDebris / FxSpark）**还活在场景里**，
+        /// 直接重建会得到第二套相机 / 画布（重复渲染 + 泄漏），所以先按名字清掉它们再重建。
+        /// 宿主 GameObject **必须复用**：它正是当前 Update 的执行者，DestroyImmediate 自己会在调用栈中途
+        /// 销毁脚本对象。清理范围只有运行时自己建的那几个名字（与 <see cref="OrphanRootNames"/> 同一份清单），
+        /// 场景里手工摆的对象名字必然不同，不会被误删。真机不编译这段（#if UNITY_EDITOR + isEditor 双保险）。
+        /// </summary>
+        public static void EditorRebuildIfNeeded()
+        {
+            if (!Application.isEditor) return;
+            if (!UnityEditor.EditorApplication.isPlaying) return;
+
+            GameObject host;
+            GameLoop loop = FindHostLoop(out host);
+            if (loop == null) return;        // 没有本工程的宿主（别的 Play / 还没建）→ 什么都不做
+            if (loop.IsAssembled) return;    // 正常进 Play，装配是完整的
+
+            int purged = PurgeStaleRuntimeRoots(host);
+            _host = host;
+            // 先打这一行再装配：日志顺序读起来就是"清残留 → 世界/layer/UI 重建 → 装配完成"，
+            // 而不是"装配完成"之后又冒出一句"重新装配"（虽然那两行本来就属于两次不同的装配）。
+            Debug.Log("[Boot] 编辑器域重载后重新装配：清掉上一轮残留运行时根节点 " + purged
+                + " 个 · 复用宿主 " + HostName + "（真机不执行这段）");
+            loop.Assemble();
+        }
+
+        /// <summary>按名字找常驻宿主上的 GameLoop（域重载后 `_host` 静态字段已被清空，只能重新找）。</summary>
+        private static GameLoop FindHostLoop(out GameObject host)
+        {
+            host = null;
+            GameObject[] all = Resources.FindObjectsOfTypeAll<GameObject>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                GameObject go = all[i];
+                if (go == null) continue;
+                if (go.transform.parent != null) continue;
+                if (go.name != HostName) continue;
+                GameLoop loop = go.GetComponent<GameLoop>();
+                if (loop == null) continue;
+                host = go;
+                return loop;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 清掉上一轮装配留下的运行时根节点。**不看场景是否合法** —— Play 中建的根节点都属于合法场景，
+        /// 这正是它们躲过 <see cref="PurgeOrphanedRuntimeObjects"/>（只清孤儿）的原因。
+        /// keep = 宿主，必须留着；子节点随根节点一起销毁，销毁前先释放它自己 new 的 Mesh / Material。
+        /// </summary>
+        private static int PurgeStaleRuntimeRoots(GameObject keep)
+        {
+            GameObject[] all = Resources.FindObjectsOfTypeAll<GameObject>();
+            int purged = 0;
+            for (int i = 0; i < all.Length; i++)
+            {
+                GameObject go = all[i];
+                if (go == null) continue;
+                if (go == keep) continue;
+                if (go.transform.parent != null) continue;   // 只处理根：子节点跟着一起销毁
+                if (!IsOrphanRootName(go.name)) continue;
+                ReleaseOwnedAssets(go);
+                Object.DestroyImmediate(go);
+                purged++;
+            }
+            return purged;
+        }
+#endif
 
         // ------------------------------------------------------------------
         // 上一次 Play 的残留清理

@@ -15,6 +15,9 @@ namespace PoseSnake.Boot
     ///     不自己建 Camera / Canvas / EventSystem（presenter 与 UiRoot 各自会建），也不碰相机 rect / orthographicSize；
     ///   · **帧序**（Update，严格照 TECH_DESIGN 4.4 + PRESENTATION_NOTES 9.2 + UI_NOTES 6.2 的交集）：
     ///     realDt → dt → 逐槽位采样 → world.Tick → presenter.ConsumeEvents → presenter.RenderFrame → ui.Tick（每帧一次）；
+    ///   · **域重载防护**（仅编辑器）：Update 入口把装配态与依赖**绑死**（<see cref="IsAssembled"/>）；
+    ///     Play 期间改 .cs 触发域重载后，GameLoop 会只剩 `_built` 为真的空壳 —— 那种状态整帧不跑
+    ///     （绝不逐处判空），并由 <see cref="GameBootstrap"/> 清掉上一轮运行时对象后重建一套装配；
     ///   · **生命周期**：OnDestroy / 退出时 presenter.Dispose()、ui.Dispose()、输入源 Dispose()、体感日志导出。
     /// 不做：不读界面键（归 UI）、不读方向键（归体感输入）、不消费 world.Events（归 presenter）、
     /// 不自己算视口 / 半径 / 名次。
@@ -33,14 +36,23 @@ namespace PoseSnake.Boot
         private UiRoot _ui;
         private BootFlow _flow;
 
-        /// <summary>真机 1 Hz 诊断心跳（`[Diag]` 一行；只读，不影响任何状态）。</summary>
-        private readonly BootDiag _diag = new BootDiag();
+        /// <summary>
+        /// 真机 1 Hz 诊断心跳（`[Diag]` 一行；只读，不影响任何状态）。
+        /// 不能是 readonly：编辑器域重载后 MonoBehaviour 只还原**序列化字段**，这个普通字段可能是 null，
+        /// <see cref="Build"/> 里要能重新 new 一个（否则重建后的第一帧就 NRE）。
+        /// </summary>
+        private BootDiag _diag = new BootDiag();
 
         private float _lastUnscaledTime;
         private float _fps = float.NaN;
         private bool _fpsValid;
         private bool _built;
         private bool _disposed;
+
+#if UNITY_EDITOR
+        /// <summary>半初始化状态下的重试节流（秒；只在编辑器里存在，真机没有域重载也就没有这段）。</summary>
+        private float _retryAssemblySec;
+#endif
 
         /// <summary>当前真人数量（1 / 2，标题页可切）。</summary>
         public int PlayerCount
@@ -60,6 +72,18 @@ namespace PoseSnake.Boot
             get { return _fps; }
         }
 
+        /// <summary>
+        /// 装配是否**完整**：`_built` 与四个依赖必须同时在。
+        /// 为什么不能只看 `_built`：编辑器里 Play 期间改 .cs 会触发域重载，Unity 只还原序列化字段，
+        /// 驻留的 GameLoop 会留下 `_built`（真）、`_ui`/`_flow`/`_presenter`/`_world`（空）的**半初始化**状态 ——
+        /// 那正是 `Update` 里 `_ui.Paused` 每帧 NullReferenceException 的来源（真机没有域重载，不受影响）。
+        /// 编辑器重装路径（<see cref="GameBootstrap"/>）也读这个属性决定要不要重建。
+        /// </summary>
+        public bool IsAssembled
+        {
+            get { return _built && _ui != null && _flow != null && _presenter != null && _world != null; }
+        }
+
         private void Awake()
         {
             // 只记时间起点；真正的装配由 GameBootstrap 在 AfterSceneLoad 里显式调 Assemble()，
@@ -73,11 +97,15 @@ namespace PoseSnake.Boot
 
         /// <summary>
         /// 按序装配整套游戏：世界（M2）→ 表现层（M5）→ UI（M6）→ 输入与流程（M4 + M7）。
-        /// 幂等：重复调用 / 装配失败后调用都不会重建。装配失败时自己 Dispose，Update 保持空转。
+        /// 幂等：装配完整时重复调用不会重建；**半初始化**（编辑器域重载后 `_built` 还是 true、依赖已被清空）
+        /// 时按未装配处理，重建一套（重建前由 GameBootstrap 先清掉上一轮残留的运行时根节点）。
+        /// 装配失败时自己 Dispose，Update 保持空转。
         /// </summary>
         public void Assemble()
         {
-            if (_built || _disposed) return;
+            if (_disposed) return;
+            if (IsAssembled) return;   // 已经装好，不重建
+            _built = false;            // 半初始化当未装配处理
             Build();
         }
 
@@ -85,6 +113,13 @@ namespace PoseSnake.Boot
         {
             try
             {
+                // 域重载后重建：Awake 不会再跑，字段初始化也只还原序列化字段，所以时间 / fps / 诊断
+                // 这几个普通字段都在这里重新落一次。否则重建后的第一帧 realDt 会按"上次 Update 到现在"算。
+                _lastUnscaledTime = Time.unscaledTime;
+                _fps = float.NaN;
+                _fpsValid = false;
+                if (_diag == null) _diag = new BootDiag();
+
                 // ---- 1) 世界（M2）：构造完就是 Ready，等 Boot 调 Start ----
                 _world = new GameWorld(1);
                 Debug.Log("[Boot] 世界已建：8 条蛇 · 世界 " + GameConfig.World.Width + "×" + GameConfig.World.Height
@@ -115,6 +150,15 @@ namespace PoseSnake.Boot
                 _ui.SkipStageRequested += _flow.RequestSkip;
                 _ui.PlayerCountChosen += _flow.RequestPlayerCount;
 
+                // 重建（编辑器域重载）后把编辑器自测计时一起归零：否则"自动开局 / 自动截图"会按上一轮
+                // 的残留计数立刻触发，重建出来的会话一进来就跳过标题页。
+                _devIdleSec = 0f;
+                _devReadySec = 0f;
+                _devPlaySec = 0f;
+                _devResultSec = 0f;
+                _devResultStage = 0;
+                _devShotDone = false;
+
                 _built = true;
                 Debug.Log("[Boot] 装配完成：空场景点 Play 即可玩（标题 → 开局 → 结算）");
             }
@@ -131,7 +175,23 @@ namespace PoseSnake.Boot
 
         private void Update()
         {
-            if (_disposed || !_built) return;
+            if (_disposed) return;
+
+            // ---- 0) 装配态与依赖绑死（域重载防护）----
+            // 编辑器里 Play 期间改 .cs → 域重载：Unity 只还原序列化字段，驻留的 GameLoop 会变成
+            // `_built` 还是 true、`_ui`/`_flow`/`_presenter`/`_world` 全被清空的**半初始化**对象，
+            // 于是下面每一处 `_ui.xxx` / `_flow.xxx` 都是 NRE（原来每帧刷一条 NullReferenceException）。
+            // 这里不是"在出错那一行加空判断"：装配态与依赖在这里**绑死**——四个依赖必须同时在（IsAssembled），
+            // 缺一个就整体落回未装配、整帧什么都不碰，并让 GameBootstrap 在编辑器里重建一套完整装配。
+            // 真机没有域重载，这条路等价于原来的 `!_built` 早退（零行为差异）。
+            if (!IsAssembled)
+            {
+                _built = false;
+#if UNITY_EDITOR
+                EditorRetryAssembly();
+#endif
+                return;
+            }
 
             // ---- 1) realDt：真实帧间隔，钳在 [0, 0.05]（切标签页回来不许瞬移）----
             float now = Time.unscaledTime;
@@ -265,6 +325,28 @@ namespace PoseSnake.Boot
             if (alpha > 1f) alpha = 1f;
             _fps += (instant - _fps) * alpha;
         }
+
+#if UNITY_EDITOR
+        /// <summary>
+        /// 半初始化（只剩 MonoBehaviour 壳、依赖被域重载清空）时：每秒最多一次 —— 打**一行**诊断并请
+        /// <see cref="GameBootstrap"/> 重建一套装配。
+        /// 为什么不是每帧：旧行为是 `_ui.Paused` 每帧抛一条 NullReferenceException（60+ 条/秒），
+        /// 日志被刷满、真正的原因反而看不见；这里收敛成 1 Hz 一行，并且只说清楚缺了哪几个依赖。
+        /// 真机没有域重载，整段不参与编译（打包产物里连字段都不存在）。
+        /// </summary>
+        private void EditorRetryAssembly()
+        {
+            if (!Application.isEditor) return;   // 双保险：非编辑器运行时永远不会走到这里
+            _retryAssemblySec += Time.unscaledDeltaTime;
+            if (_retryAssemblySec < 1f) return;
+            _retryAssemblySec = 0f;
+            Debug.LogWarning("[Boot] GameLoop 半初始化（域重载后依赖丢失）：ui="
+                + (_ui != null ? "有" : "空") + " flow=" + (_flow != null ? "有" : "空")
+                + " presenter=" + (_presenter != null ? "有" : "空") + " world=" + (_world != null ? "有" : "空")
+                + " → 请求 GameBootstrap 重新装配（本帧不跑；最多 1 行/秒）");
+            GameBootstrap.EditorRebuildIfNeeded();
+        }
+#endif
 
         // ------------------------------------------------------------------
         // 生命周期

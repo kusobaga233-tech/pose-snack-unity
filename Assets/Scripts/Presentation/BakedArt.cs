@@ -146,8 +146,11 @@ namespace PoseSnake.Presentation
 
         /// <summary>
         /// 全部已知 key（启动批量预载 / 断言用）。
-        /// 9 款 NPC × 4 层 + 9 款 × 8 色的彩色头底 + 玩家 × 4 层 + 食物 3 类 + 5 张脸 + 道具 3 张 + 背景点阵 1 = 123；
-        /// 再加角色皮肤 `skin/&lt;id&gt;`（目录里有几个加几个，当前 10 个）= 133。
+        /// **不含 `head/&lt;style&gt;/neck`**：Neck 层已从 <see cref="Heads"/> 整体删除、绘制期 0 引用，
+        /// 再预载就是白占一次启动时的 Texture2D 加载（`Assets/Resources/Baked/neck_*.png` 文件与
+        /// <see cref="ArenaArt.Keys.HeadNeck"/> 常量都保留，只是不再预载）。
+        /// 9 款 NPC × 3 层 + 9 款 × 8 色的彩色头底 + 玩家 × 3 层 + 食物 3 类 + 5 张脸 + 道具 3 张 + 背景点阵 1 = 113；
+        /// 再加角色皮肤 `skin/&lt;id&gt;`（有几个加几个，当前 skins.json 里 11 个）= 124。
         /// </summary>
         public static string[] AllKeys()
         {
@@ -157,7 +160,6 @@ namespace PoseSnake.Presentation
                 keys.Add(ArenaArt.Keys.HeadBase(Heads.StyleKeys[i]));
                 keys.Add(ArenaArt.Keys.HeadEyes(Heads.StyleKeys[i]));
                 keys.Add(ArenaArt.Keys.HeadMouth(Heads.StyleKeys[i]));
-                keys.Add(ArenaArt.Keys.HeadNeck(Heads.StyleKeys[i]));
             }
             // 按颜色烘焙的头底（9 造型 × 8 色 = 72 张；烘焙侧会用"同款共用"把它们压到更少）
             for (int i = 0; i < Heads.StyleKeys.Length; i++)
@@ -171,7 +173,6 @@ namespace PoseSnake.Presentation
             keys.Add(ArenaArt.Keys.HeadBase(null));
             keys.Add(ArenaArt.Keys.HeadEyes(null));
             keys.Add(ArenaArt.Keys.HeadMouth(null));
-            keys.Add(ArenaArt.Keys.HeadNeck(null));
 
             keys.Add(ArenaArt.Keys.FoodOrb);
             keys.Add(ArenaArt.Keys.FoodCrown);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using UnityEngine;
 using PoseSnake.Config;
 using PoseSnake.Core;
@@ -60,7 +61,9 @@ namespace PoseSnake.Presentation
 
         /// <summary>
         /// 算一块视口的可见世界尺寸。
-        /// windowW / windowH 是**整块屏幕**的尺寸（Boot 传"逻辑像素"，与 Web 的 CSS px 同口径）；
+        /// windowW / windowH 是**战场带**的尺寸（逻辑像素）：windowH 必须是**已经扣掉顶部界面带**的高度
+        /// （用 <see cref="ArenaHeight"/> 算），否则取景比例会按"被遮住"而不是"重新取景"来算 ——
+        /// Web 原版的 canvas 本身就长在 #arena（top: var(--ui-h)）里，viewRectFor 拿到的就是扣完的 cssH。
         /// panes = 1 或 2（双人左右分屏，每块视口占 1/panes 宽）。
         /// </summary>
         public static ViewSize Compute(float windowW, float windowH, int panes)
@@ -96,6 +99,43 @@ namespace PoseSnake.Presentation
                 v.W *= k;
             }
             return v;
+        }
+
+        // ------------------------------------------------------------------
+        // 顶部界面带（Web #arena { top: var(--ui-h) }）
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 界面带最多占视口高度的比例：极端小视口（竖屏手机）上不让 200px 的带吃掉一半战场。
+        /// </summary>
+        public const float MaxBandRatio = 0.45f;
+
+        /// <summary>
+        /// 战场带的逻辑高度 = 视口高 − 界面带高（夹在 [55%H, H]）。
+        /// 这是 <see cref="Compute"/> 的唯一正确入参高度：战场从界面带**下沿**开始取景，不是被遮住。
+        /// </summary>
+        public static float ArenaHeight(float windowH, float bandH)
+        {
+            if (windowH < 1f) windowH = 1f;
+            if (bandH <= 0f) return windowH;
+            float maxBand = windowH * MaxBandRatio;
+            if (bandH > maxBand) bandH = maxBand;
+            if (bandH >= windowH) return 1f;
+            return windowH - bandH;
+        }
+
+        /// <summary>
+        /// 相机 rect 的高度（归一化）：战场带高 / 视口高，即 <c>1 − bandH/windowH</c>。
+        /// 1920×1080 + 200 带 → 0.8148（= 880/1080），相机只画屏幕下方这一块；
+        /// 上方那块由 UI 的界面带盖住（HudView.Band），不再吃战场像素。
+        /// </summary>
+        public static float ArenaRectHeight(float windowH, float bandH)
+        {
+            if (windowH < 1f) return 1f;
+            float h = ArenaHeight(windowH, bandH) / windowH;
+            if (h < 0.05f) h = 0.05f;
+            if (h > 1f) h = 1f;
+            return h;
         }
 
         /// <summary>
@@ -165,8 +205,28 @@ namespace PoseSnake.Presentation
         private int _panes = 1;
         private float _windowW = 1600f;
         private float _windowH = 900f;
+        /// <summary>顶部界面带的逻辑高度（0 = 不收缩；由 ArenaPresenter 从 UiLayout.BandH 每帧喂进来）。</summary>
+        private float _bandH;
+        /// <summary>结算演出：界面带暂时不存在，战场带占满全屏（= Web 的 body.result-mode #arena{top:0}）。</summary>
+        private bool _bandCollapsed;
+        /// <summary>战场带的逻辑高度 = 视口高 − 界面带高；ViewRules.Compute 用的是这个，不是 _windowH。</summary>
+        private float _arenaH = 900f;
+        /// <summary>整屏底色相机（见 EnsureClearCamera）；不参与分屏、不画图元，只清屏。</summary>
+        private GameObject _clearGo;
+        private Camera _clearCam;
         private ViewSize _view;
         private float _zoom = 1f;
+
+        // [Render] 视口读数的去重快照（稳态零分配、不刷日志）
+        private float _logWindowW = -1f;
+        private float _logWindowH = -1f;
+        private float _logBandH = -1f;
+        private int _logPanes = -1;
+        private int _logCams = -1;
+        private bool _logCollapsed;
+
+        /// <summary>整屏底色相机的 depth：必须排在所有战场相机（-10 / -9）之前。</summary>
+        private const float ClearCameraDepth = -20f;
         private Vector2 _shakeSim = Vector2.zero;
         private Color _background = PresPalette.BaseBottom;
 
@@ -181,8 +241,14 @@ namespace PoseSnake.Presentation
         /// <summary>当前分屏块数。</summary>
         public int Panes { get { return _panes; } }
 
-        /// <summary>当前可见世界尺寸（每块视口）。</summary>
+        /// <summary>当前可见世界尺寸（每块视口；已按"战场带"而不是全屏算）。</summary>
         public ViewSize View { get { return _view; } }
+
+        /// <summary>当前战场带的逻辑高度（= 视口高 − 界面带高；结算演出时 = 全屏高）。</summary>
+        public float ArenaHeight { get { return _arenaH; } }
+
+        /// <summary>当前顶部界面带的逻辑高度（结算演出时为 0 = 整屏取景）。</summary>
+        public float BandHeight { get { return _bandCollapsed ? 0f : _bandH; } }
 
         /// <summary>推镜倍率（1 = 正常；影格冲击时 &gt;1 表示推近）。</summary>
         public float Zoom { get { return _zoom; } }
@@ -224,6 +290,9 @@ namespace PoseSnake.Presentation
                     _cams[i] = cam;
                 }
             }
+            // 整屏底色相机：战场相机只画「界面带以下」，上方那块得有人清屏（见 EnsureClearCamera）
+            EnsureClearCamera(parent);
+
             // 必须在相机创建之后调用：SetPanes 是唯一会关掉多余分屏相机的地方。
             // 放在创建之前（历史写法）会让单人局残留一台 depth=-9、全屏、SolidColor 的 cam1，
             // 它的中心永远钉在世界中心 → 像素由它画，看起来就是"相机完全不动"。
@@ -240,12 +309,12 @@ namespace PoseSnake.Presentation
             for (int i = 0; i < _cams.Length; i++)
             {
                 if (_cams[i] == null) continue;
-                bool on = i < panes;
-                _cams[i].enabled = on;
-                _cams[i].rect = on ? new Rect(i * (1f / panes), 0f, 1f / panes, 1f) : new Rect(0f, 0f, 1f, 1f);
+                _cams[i].enabled = i < panes;
             }
-            _view = ViewRules.Compute(_windowW, _windowH, _panes);
+            RecomputeView();
+            ApplyRects();
             ApplyTransforms();
+            LogRects();
             // 分屏块数变了 → 每台相机的 rect 变了：超采样缓冲与末道 blit 必须立刻按新块数重算 / 重绑。
             // 两台相机共用**同一张** RT、各自只改 rect（rect 是相对渲染目标的归一化视口），
             // 所以 pane0 = 左半、pane1 = 右半 与直接渲屏完全一致 —— 这是分屏不会错位的关键。
@@ -267,16 +336,49 @@ namespace PoseSnake.Presentation
         /// <summary>当前实际渲染缓冲高度（超采样关闭时 = 屏幕高度；诊断 / 日志用）。</summary>
         public int RenderBufferHeight { get { return _superSample.BufferHeight; } }
 
-        /// <summary>屏幕尺寸变了（Boot 每帧喂一次也可以，内部只在变化时重算）。</summary>
+        /// <summary>屏幕尺寸变了（Boot 每帧喂一次也可以，内部只在变化时重算；界面带沿用上一次的值）。</summary>
         public void SetViewport(float windowW, float windowH)
+        {
+            SetViewport(windowW, windowH, _bandH);
+        }
+
+        /// <summary>
+        /// 屏幕尺寸 + 顶部界面带高度（逻辑像素）。界面带高度由 UI 侧（UiLayout.BandH）给出，
+        /// 表现层只把它当数字用：
+        ///   · 战场带高 = windowH − bandH → 喂给 ViewRules.Compute 算世界视野（按"重新取景"而不是"上沿被遮住"）；
+        ///   · 相机 rect 高度 = 战场带高 / windowH（1920×1080 + 200 → 0.8148）。
+        /// 只改 rect、不改 orthographicSize 的口径：两台分屏相机各占 1/panes 宽 × 这个高度。
+        /// </summary>
+        public void SetViewport(float windowW, float windowH, float bandLogicalH)
         {
             if (windowW < 1f) windowW = 1f;
             if (windowH < 1f) windowH = 1f;
-            if (Mathf.Abs(windowW - _windowW) < 0.5f && Mathf.Abs(windowH - _windowH) < 0.5f) return;
+            if (bandLogicalH < 0f) bandLogicalH = 0f;
+            bool same = Mathf.Abs(windowW - _windowW) < 0.5f
+                && Mathf.Abs(windowH - _windowH) < 0.5f
+                && Mathf.Abs(bandLogicalH - _bandH) < 0.5f;
             _windowW = windowW;
             _windowH = windowH;
-            _view = ViewRules.Compute(_windowW, _windowH, _panes);
+            _bandH = bandLogicalH;
+            if (same) return;
+            RecomputeView();
+            ApplyRects();
             ApplyTransforms();
+            LogRects();
+        }
+
+        /// <summary>
+        /// 结算演出：Web 的 <c>body.result-mode #arena { top: 0 }</c> —— 界面带暂时不存在，
+        /// 舞台相机整屏取景（否则"冠军 1.55 屏"的舞台会被压进下方 81.5%，列高与刻度全部走形）。
+        /// </summary>
+        public void SetBandCollapsed(bool collapsed)
+        {
+            if (_bandCollapsed == collapsed) return;
+            _bandCollapsed = collapsed;
+            RecomputeView();
+            ApplyRects();
+            ApplyTransforms();
+            LogRects();
         }
 
         /// <summary>推镜（Fx 的 zoom：1 = 正常，1.026 = 金果那一档）+ 震屏（Fx 的 shakeX/Y，模拟坐标口径）。</summary>
@@ -376,11 +478,126 @@ namespace PoseSnake.Presentation
                 _go[i] = null;
                 _cams[i] = null;
             }
+            if (_clearGo != null) Object.DestroyImmediate(_clearGo);
+            _clearGo = null;
+            _clearCam = null;
             _parent = null;
+        }
+
+        // ------------------------------------------------------------------
+        // 视口（战场带 = 屏幕 − 顶部界面带）
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 重算每块视口的可见世界尺寸：用**战场带**高，不是全屏高。
+        /// 这一步决定了"重新取景"还是"上沿被遮住" —— 全屏算会让纵向可视范围凭空少 (bandH/windowH)。
+        /// </summary>
+        private void RecomputeView()
+        {
+            float h = _bandCollapsed ? _windowH : ViewRules.ArenaHeight(_windowH, _bandH);
+            _arenaH = h;
+            _view = ViewRules.Compute(_windowW, h, _panes);
+        }
+
+        /// <summary>
+        /// 把每台相机摆到屏幕上：左起第 i 块占 1/panes 宽、高度 = 战场带高 / 视口高（贴屏幕**下沿**）。
+        /// 关着的相机回到整屏矩形（与创建时的状态一致，避免残留半屏 rect）。
+        /// </summary>
+        private void ApplyRects()
+        {
+            float w = 1f / _panes;
+            float h = _bandCollapsed ? 1f : ViewRules.ArenaRectHeight(_windowH, _bandH);
+            for (int i = 0; i < _cams.Length; i++)
+            {
+                Camera cam = _cams[i];
+                if (cam == null) continue;
+                cam.rect = cam.enabled ? new Rect(i * w, 0f, w, h) : new Rect(0f, 0f, 1f, 1f);
+            }
+        }
+
+        /// <summary>
+        /// 建整屏底色相机（幂等）。为什么必须有：相机只清自己 rect 内的像素，屏幕上方那 18.5%
+        /// 没有任何战场相机覆盖，会留着上一帧的旧内容（准备层 0.72 的遮罩是半透明的，一眼就能看见）。
+        /// 这台相机 cullingMask = 0（不画任何图元）、depth 最低（-20），每帧只做一次整屏清色。
+        /// </summary>
+        private void EnsureClearCamera(Transform parent)
+        {
+            if (_clearCam != null) return;
+
+            GameObject go = new GameObject("ArenaClearCamera");
+            go.hideFlags = HideFlags.DontSave;
+            if (parent != null) go.transform.SetParent(parent, false);
+            go.transform.position = new Vector3(0f, 0f, PresConst.CameraZ);
+
+            Camera cam = go.AddComponent<Camera>();
+            cam.orthographic = true;
+            cam.orthographicSize = 1f;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = _background;
+            cam.cullingMask = 0;
+            cam.allowHDR = false;
+            cam.allowMSAA = false;
+            cam.useOcclusionCulling = false;
+            cam.nearClipPlane = 0.1f;
+            cam.farClipPlane = 100f;
+            cam.depth = ClearCameraDepth;
+            cam.rect = new Rect(0f, 0f, 1f, 1f);
+            cam.enabled = true;
+
+            _clearGo = go;
+            _clearCam = cam;
+        }
+
+        /// <summary>
+        /// 打一行 `[Render]` 视口读数（配置真的变了才打）。这是"相机到底占了屏幕哪一块"的唯一权威读数：
+        /// 1080p + 200 界面带时应为 <c>cam0 rect=(0.0000,0.0000,1.0000,0.8148)</c>；
+        /// 双人分屏时应为 <c>cam0 rect=(0.0000,0.0000,0.5000,0.8148)</c> + <c>cam1 rect=(0.5000,...)</c>。
+        /// </summary>
+        private void LogRects()
+        {
+            // 相机还没建出来时（Boot 先 SetViewport、后 Build）也要打一条：cam 数变化同样算"配置变了"，
+            // 否则第一条没有 rect 读数，之后就再也打不出来（去重把第二次吞掉）。
+            int camCount = 0;
+            for (int i = 0; i < _cams.Length; i++)
+            {
+                if (_cams[i] != null) camCount++;
+            }
+            if (Mathf.Abs(_logWindowW - _windowW) < 0.5f && Mathf.Abs(_logWindowH - _windowH) < 0.5f
+                && Mathf.Abs(_logBandH - _bandH) < 0.5f && _logPanes == _panes && _logCollapsed == _bandCollapsed
+                && _logCams == camCount)
+            {
+                return;
+            }
+            _logWindowW = _windowW;
+            _logWindowH = _windowH;
+            _logBandH = _bandH;
+            _logPanes = _panes;
+            _logCams = camCount;
+            _logCollapsed = _bandCollapsed;
+
+            string s = "[Render] 战场带：视口 "
+                + _windowW.ToString("F0", CultureInfo.InvariantCulture) + "×"
+                + _windowH.ToString("F0", CultureInfo.InvariantCulture)
+                + " − 界面带 " + (_bandCollapsed ? 0f : _bandH).ToString("F0", CultureInfo.InvariantCulture)
+                + " → 战场 " + _windowW.ToString("F0", CultureInfo.InvariantCulture) + "×"
+                + _arenaH.ToString("F0", CultureInfo.InvariantCulture)
+                + " · panes=" + _panes;
+            for (int i = 0; i < _cams.Length; i++)
+            {
+                Camera cam = _cams[i];
+                if (cam == null) continue;
+                s += " · cam" + i + (cam.enabled ? string.Empty : "(off)") + " rect=("
+                    + cam.rect.x.ToString("0.0000", CultureInfo.InvariantCulture) + ","
+                    + cam.rect.y.ToString("0.0000", CultureInfo.InvariantCulture) + ","
+                    + cam.rect.width.ToString("0.0000", CultureInfo.InvariantCulture) + ","
+                    + cam.rect.height.ToString("0.0000", CultureInfo.InvariantCulture) + ")";
+            }
+            Debug.Log(s);
         }
 
         private void ApplyTransforms()
         {
+            if (_clearCam != null) _clearCam.backgroundColor = _background;
             for (int i = 0; i < _cams.Length; i++)
             {
                 Camera cam = _cams[i];

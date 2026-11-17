@@ -43,7 +43,7 @@ Get-ChildItem (Join-Path $editor 'NetStandard\compat\2.1.0\shims\netfx') -Filter
 # --- references: UnityEngine modules (the set pinned by HANDOFF section 5)
 $modules = 'UnityEngine.CoreModule.dll', 'UnityEngine.UIModule.dll', 'UnityEngine.TextRenderingModule.dll',
            'UnityEngine.ParticleSystemModule.dll', 'UnityEngine.IMGUIModule.dll', 'UnityEngine.InputLegacyModule.dll',
-    'UnityEngine.ImageConversionModule.dll'
+    'UnityEngine.ImageConversionModule.dll', 'UnityEngine.AudioModule.dll'
 foreach ($m in $modules) {
     $p = Join-Path $editor "Managed\UnityEngine\$m"
     if (-not (Test-Path $p)) { throw "missing UnityEngine module: $p" }

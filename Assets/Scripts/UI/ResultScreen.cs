@@ -8,7 +8,7 @@ using PoseSnake.Presentation;
 namespace PoseSnake.UI
 {
     /// <summary>
-    /// 结算页（文字与成绩牌）：顶部窄标题带 + 8 列成绩牌 +「再来一局 / 跳过演出」。
+    /// 结算页（文字与成绩牌）：顶部窄标题带 + 8 列成绩牌 +「再来一局 / 返回主界面 / 跳过演出」。
     /// 玩法职责：演出编排归表现层（Presentation/ResultStage.cs 负责 0.45s 入场 / 4.6s 生长 / 冠军突破屏幕），
     /// 这里只做玩家要在屏幕上读到的字与按钮，版式逐条对齐 Web 原版：
     ///   · 顶部带 66px、标题 clamp(24,2.4vw,34) → 参考分辨率下 34（style.css 1200-1217 行）；
@@ -49,6 +49,7 @@ namespace PoseSnake.UI
         private Button _skip;
         private Button _again;
         private Text _againLabel;
+        private Button _leave;
         private Text _hint;
         private ResultStageOverlay _stage;
         private readonly List<ResultStage.Label> _labels = new List<ResultStage.Label>(24);
@@ -64,6 +65,22 @@ namespace PoseSnake.UI
 
         /// <summary>「再来一局」被点击。</summary>
         public event Action RestartRequested;
+
+        /// <summary>
+        /// 「返回主界面」被点击：结束本局 → 回标题页，与暂停层是**同一个出口**
+        /// （UiRoot.LeaveToTitleRequested → BootFlow.LeaveToTitle），不在这里新开一条回标题链路。
+        /// </summary>
+        public event Action LeaveRequested;
+
+        /// <summary>
+        /// 「返回主界面」在遥控器导航图里的 key。`UiNavSpec` 不是本文件的归属，所以先在**没有声明**的
+        /// 前提下定义在这里，由 <see cref="BindLeaveNav"/> 按"图里有才注册"的方式绑定：
+        /// 补图的改动只需要在 `UiNavSpec.BuildResult()` 里加
+        /// <c>s.Add(new UiNavNode(ResultScreen.LeaveNavKey, UiNavKind.Button));</c>，
+        /// 并把 ResultSkip / ResultAgain / ResultLeave 三个节点的 Up/Down/Left/Right 连起来
+        /// （同时补 `ValidateRequiredContent` / `RequireKind` 两处清单）。补完这行绑定自动生效。
+        /// </summary>
+        public const string LeaveNavKey = "result.leave";
 
         /// <summary>根节点（铺满屏幕；中间透明，不挡演出）。</summary>
         public RectTransform Root
@@ -153,8 +170,10 @@ namespace PoseSnake.UI
             _actionsGroup = actions.gameObject.AddComponent<CanvasGroup>();
 
             _again = UiKit.NewButton("Again", actions, UiTexts.NextRound, 22, UiKit.Lime, UiKit.LimeInk);
-            // 「再来一局 + 按 OK 或 举手」整组水平居中（原版 .result-actions 是 flex 居中）
-            UiKit.Place((RectTransform)_again.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-96f, 0f), new Vector2(252f, 54f));
+            // 「再来一局 + 返回主界面」两个按钮同字号 / 同尺寸（252×54），作为一组水平居中：
+            // 组宽 2×252 + 24 间距 = 528 → 两个中心各偏 ±138（原版 .result-actions 是 flex 居中）。
+            UiKit.Place((RectTransform)_again.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(-138f, 0f), new Vector2(252f, 54f));
             _againLabel = _again.GetComponentInChildren<Text>();
             if (_againLabel != null) UiKit.Stretch(_againLabel.rectTransform, 48f, 0f, 12f, 0f);
             RectTransform cap = UiKit.NewKeycap("OK", _again.transform, 30f);
@@ -162,8 +181,34 @@ namespace PoseSnake.UI
             _again.onClick.AddListener(delegate { if (RestartRequested != null) RestartRequested(); });
             if (nav != null) nav.BindButton(UiScreenId.Result, UiNavSpec.ResultAgain, _again);
 
+            // 「返回主界面」：结算后换人数 / 换角色不必重启进程（TODO_UNFINISHED B5）。
+            // 字号与尺寸跟「再来一局」一致；底色沿用暂停层"危险操作"的暗红，一眼看出它会结束本局。
+            // 演出没走完时它照样可点（与「再来一局」不同：离开不需要等蛇长满）。
+            _leave = UiKit.NewButton("Leave", actions, UiTexts.ResultLeave, 22,
+                new Color(0.145f, 0.055f, 0.085f, 0.96f), new Color(1f, 0.80f, 0.85f, 1f));
+            UiKit.Place((RectTransform)_leave.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(138f, 0f), new Vector2(252f, 54f));
+            _leave.onClick.AddListener(delegate { if (LeaveRequested != null) LeaveRequested(); });
+            BindLeaveNav(nav, _leave);
+
+            // 提示行挪到按钮组右侧：两个按钮把原来「按钮 + 提示」的宽度吃掉了，
+            // 留在原位会压住「返回主界面」。组右边缘 = +264，这里从 +276 起。
             _hint = UiKit.NewText("Hint", actions, UiTexts.ResultHint, 15, new Color(0.75f, 0.86f, 0.93f, 0.85f), TextAnchor.MiddleLeft);
-            UiKit.Place(_hint.rectTransform, new Vector2(0.5f, 0f), new Vector2(0f, 0f), new Vector2(74f, 12f), new Vector2(320f, 30f));
+            UiKit.Place(_hint.rectTransform, new Vector2(0.5f, 0f), new Vector2(0f, 0f), new Vector2(276f, 12f), new Vector2(320f, 30f));
+        }
+
+        /// <summary>
+        /// 把「返回主界面」注册进遥控器导航图。**只在 UiNavSpec 已经声明了这个 key 时才注册**：
+        /// 导航图不是本文件的归属，在别人补上 <see cref="LeaveNavKey"/> 之前，UiNav 每次 Commit 都会 Warn
+        /// 「控件不在 UiNavSpec 里」—— 那会把日志刷脏，而这条缺陷本来只需要一条 TODO。
+        /// 补图之后这个分支自动成立，本文件不需要再改。
+        /// </summary>
+        private static void BindLeaveNav(UiNav nav, Button button)
+        {
+            if (nav == null || button == null) return;
+            UiScreenSpec spec = UiNavSpec.Get(UiScreenId.Result);
+            if (spec == null || !spec.HasKey(LeaveNavKey)) return;
+            nav.BindButton(UiScreenId.Result, LeaveNavKey, button);
         }
 
         private Cell BuildCell(RectTransform parent, int index)

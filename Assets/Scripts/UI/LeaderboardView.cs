@@ -1,10 +1,12 @@
-﻿using UnityEngine;
+using UnityEngine;
 using UnityEngine.UI;
 
 namespace PoseSnake.UI
 {
     /// <summary>
-    /// 左下角实时榜单：8 行「名次 + 颜色点 + 昵称（+性格标签）+ 节数 / 复活中」。
+    /// 实时榜单：8 行「名次 + 颜色点 + 昵称（+性格标签）+ 节数 / 复活中」。
+    /// 位置与尺寸 = Web 原版 <c>.leaderboard</c> TV skin：右侧、宽 226、<c>top: calc(var(--safe) + 204px)</c>、
+    /// 表头 10px、行字号 12px、行高收在 17px（原版 .lb-row 的紧凑节奏；我们原来是 30px）。
     /// 玩法职责：把「我现在第几、还差谁多少节」变成一屏可读的对照表；口径与结算完全一致（都读世界层的排序结果）。
     /// 双人模式两人的那一行都高亮，并带 1P / 2P 徽标；单人只有「你」一行高亮。
     /// 8 行控件全部预建，逐帧只走 UiTextSlot 的脏检查，不产生 GC。
@@ -35,6 +37,7 @@ namespace PoseSnake.UI
         private RectTransform _root;
         private Text _time;
         private UiTextSlot _timeSlot;
+        private bool _split;
         private readonly RowWidget[] _rows = new RowWidget[MaxRows];
 
         /// <summary>根节点（由 HudView 摆放）。</summary>
@@ -43,71 +46,114 @@ namespace PoseSnake.UI
             get { return _root; }
         }
 
-        /// <summary>建 8 行榜单。</summary>
+        /// <summary>建 8 行榜单（226 宽 / 17 行高，见 UiLayout 的 Leader* 常量）。</summary>
         public void Build(RectTransform parent)
         {
-            float height = UiLayout.LeaderHeadH + UiLayout.LeaderRowH * MaxRows + 12f;
+            float height = UiLayout.LeaderHeight(MaxRows);
             _root = UiKit.NewRect("Leaderboard", parent);
             _root.sizeDelta = new Vector2(UiLayout.LeaderW, height);
 
-            Image panel = UiKit.NewPanel("Bg", _root, new Color(0.024f, 0.055f, 0.102f, 0.94f));
+            Image panel = UiKit.NewPanel("Bg", _root, new Color(0.024f, 0.055f, 0.094f, 0.95f));
             UiKit.Stretch(panel.rectTransform);
-            Image top = UiKit.NewLine("TopLine", _root, UiKit.Cyan);
-            UiKit.Place(top.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 0f), new Vector2(UiLayout.LeaderW, 2f));
             Image border = UiKit.NewPanel("Border", _root, new Color(0.337f, 0.910f, 1f, 0.22f));
             UiKit.Stretch(border.rectTransform);
             border.raycastTarget = false;
+            // 原版 .leaderboard border-top: 3px solid var(--tv-cyan)
+            Image top = UiKit.NewLine("TopLine", _root, UiKit.Cyan);
+            UiKit.Place(top.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), Vector2.zero,
+                new Vector2(UiLayout.LeaderW, 3f));
 
-            Text head = UiKit.NewText("Head", _root, UiTexts.LeaderboardHead, 10,
-                new Color(0.34f, 0.91f, 1f, 0.95f), TextAnchor.MiddleLeft);
-            UiKit.Place(head.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(12f, -6f),
-                new Vector2(UiLayout.LeaderW - 90f, UiLayout.LeaderHeadH - 10f));
-            _time = UiKit.NewText("Time", _root, "2:00", 13, UiKit.Gold, TextAnchor.MiddleRight);
-            UiKit.Place(_time.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-12f, -6f),
-                new Vector2(80f, UiLayout.LeaderHeadH - 10f));
+            Text head = UiKit.NewText("Head", _root, UiTexts.LeaderboardHead, UiLayout.LeaderHeadSize,
+                new Color(0.337f, 0.910f, 1f, 0.95f), TextAnchor.MiddleLeft);
+            UiKit.Place(head.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(UiLayout.LeaderPadX, -UiLayout.LeaderPadTop),
+                new Vector2(UiLayout.LeaderW - 2f * UiLayout.LeaderPadX - 56f, UiLayout.LeaderHeadH - 8f));
+            _time = UiKit.NewText("Time", _root, "2:00", UiLayout.LeaderTimeSize, UiKit.Gold, TextAnchor.MiddleRight);
+            UiKit.Place(_time.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f),
+                new Vector2(-UiLayout.LeaderPadX, -UiLayout.LeaderPadTop),
+                new Vector2(56f, UiLayout.LeaderHeadH - 8f));
             _timeSlot = new UiTextSlot(_time);
 
             for (int i = 0; i < MaxRows; i++)
             {
                 _rows[i] = BuildRow(_root, i);
             }
+
+            SetSplit(false);
+        }
+
+        /// <summary>单人 / 双人切换：双人时名字列给 1P / 2P 徽标让出 18px。</summary>
+        public void SetSplit(bool split)
+        {
+            _split = split;
+            float rowW = UiLayout.LeaderW - 2f * UiLayout.LeaderPadX;
+            float nameX = split ? 54f : 36f;
+            float nameW = rowW - nameX - 92f;
+            if (nameW < 40f) nameW = 40f;
+            for (int i = 0; i < MaxRows; i++)
+            {
+                RowWidget w = _rows[i];
+                if (w == null) continue;
+                UiKit.Place(w.Name.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                    new Vector2(nameX, 0f), new Vector2(nameW, UiLayout.LeaderRowH));
+                UiKit.SetActive(w.Badge, split);
+            }
         }
 
         private static RowWidget BuildRow(RectTransform parent, int index)
         {
             RowWidget w = new RowWidget();
-            float y = -(UiLayout.LeaderHeadH + index * UiLayout.LeaderRowH);
+            float rowW = UiLayout.LeaderW - 2f * UiLayout.LeaderPadX;
+            float y = -(UiLayout.LeaderPadTop + UiLayout.LeaderHeadH + index * UiLayout.LeaderRowH);
 
-            w.Bg = UiKit.NewPanel("Row" + index, parent, new Color(0f, 0f, 0f, 0f));
-            UiKit.Place(w.Bg.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(6f, y + 1f),
-                new Vector2(UiLayout.LeaderW - 12f, UiLayout.LeaderRowH - 2f));
+            w.Bg = UiKit.NewPanel("Row" + index, parent, new Color(0f, 0f, 0f, 0f), 2);
+            UiKit.Place(w.Bg.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(UiLayout.LeaderPadX, y), new Vector2(rowW, UiLayout.LeaderRowH - 2f));
             w.Bg.raycastTarget = false;
 
             w.SelfBar = UiKit.NewLine("SelfBar", w.Bg.transform, UiKit.Lime);
-            UiKit.Place(w.SelfBar.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 0f), Vector2.zero, new Vector2(3f, UiLayout.LeaderRowH - 2f));
+            UiKit.Place(w.SelfBar.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 0f), Vector2.zero,
+                new Vector2(3f, UiLayout.LeaderRowH - 2f));
             w.SelfBar.enabled = false;
 
-            w.Rank = UiKit.NewText("Rank", w.Bg.transform, "-", 14, UiKit.Gold, TextAnchor.MiddleRight);
-            UiKit.Place(w.Rank.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(10f, 0f), new Vector2(24f, 24f));
+            // 名次：右对齐、宽 16（原版 .lb-row .lb-rank width 16 / text-align right / font-weight 900）
+            w.Rank = UiKit.NewText("Rank", w.Bg.transform, "-", UiLayout.LeaderRowSize, UiKit.Gold, TextAnchor.MiddleRight);
+            UiKit.Place(w.Rank.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(4f, 0f), new Vector2(18f, UiLayout.LeaderRowH));
+            UiKit.Bold(w.Rank);
             w.RankSlot = new UiTextSlot(w.Rank);
 
+            // 颜色点 8×8（原版 .lb-dot width/height 8）
             w.Dot = UiKit.NewImage("Dot", w.Bg.transform, UiKit.CircleSprite(), Color.white);
-            UiKit.Place(w.Dot.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(40f, 0f), new Vector2(9f, 9f));
+            UiKit.Place(w.Dot.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(26f, 0f), new Vector2(8f, 8f));
 
-            w.Badge = UiKit.NewText("Badge", w.Bg.transform, string.Empty, 9, UiKit.Lime, TextAnchor.MiddleLeft);
-            UiKit.Place(w.Badge.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(54f, 0f), new Vector2(20f, 20f));
+            // 1P / 2P 徽标（原版没有；双人分屏才出现，让两人一眼认出自己那行）
+            w.Badge = UiKit.NewText("Badge", w.Bg.transform, string.Empty, UiLayout.LeaderBadgeSize, UiKit.Lime, TextAnchor.MiddleLeft);
+            UiKit.Place(w.Badge.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(36f, 0f), new Vector2(18f, UiLayout.LeaderRowH));
+            UiKit.Bold(w.Badge);
             w.BadgeSlot = new UiTextSlot(w.Badge);
 
-            w.Name = UiKit.NewText("Name", w.Bg.transform, string.Empty, 13, new Color(0.86f, 0.92f, 0.96f, 1f), TextAnchor.MiddleLeft);
-            UiKit.Place(w.Name.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(70f, 0f), new Vector2(120f, 24f));
+            w.Name = UiKit.NewText("Name", w.Bg.transform, string.Empty, UiLayout.LeaderRowSize,
+                new Color(0.86f, 0.92f, 0.96f, 1f), TextAnchor.MiddleLeft);
+            UiKit.Place(w.Name.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(36f, 0f), new Vector2(rowW - 128f, UiLayout.LeaderRowH));
             w.NameSlot = new UiTextSlot(w.Name);
 
-            w.Style = UiKit.NewText("Style", w.Bg.transform, string.Empty, 10, new Color(0.45f, 0.80f, 0.90f, 0.75f), TextAnchor.MiddleLeft);
-            UiKit.Place(w.Style.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(196f, 0f), new Vector2(60f, 20f));
+            // 性格标签：原文是名字后面 inline 的 10px 小字，这里右对齐贴在节数左侧
+            w.Style = UiKit.NewText("Style", w.Bg.transform, string.Empty, UiLayout.LeaderStyleSize,
+                new Color(0.45f, 0.80f, 0.90f, 0.75f), TextAnchor.MiddleRight);
+            UiKit.Place(w.Style.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+                new Vector2(-50f, 0f), new Vector2(36f, UiLayout.LeaderRowH));
             w.StyleSlot = new UiTextSlot(w.Style);
 
-            w.Length = UiKit.NewText("Length", w.Bg.transform, string.Empty, 13, new Color(0.95f, 0.99f, 1f, 1f), TextAnchor.MiddleRight);
-            UiKit.Place(w.Length.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-10f, 0f), new Vector2(80f, 24f));
+            // 节数：右对齐（原版 .lb-len font-weight 800）
+            w.Length = UiKit.NewText("Length", w.Bg.transform, string.Empty, UiLayout.LeaderRowSize,
+                new Color(0.95f, 0.99f, 1f, 1f), TextAnchor.MiddleRight);
+            UiKit.Place(w.Length.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+                new Vector2(-6f, 0f), new Vector2(44f, UiLayout.LeaderRowH));
+            UiKit.Bold(w.Length);
             w.LengthSlot = new UiTextSlot(w.Length);
             return w;
         }
@@ -134,7 +180,7 @@ namespace PoseSnake.UI
                 w.RankSlot.SetInt(row.Rank);
                 w.NameSlot.SetText(row.Name);
                 w.StyleSlot.SetText(row.Style);
-                w.BadgeSlot.SetText(ResultText.ScoreBadge(MakeRankRow(row), model.PlayerCount));
+                w.BadgeSlot.SetText(_split ? ResultText.ScoreBadge(MakeRankRow(row), model.PlayerCount) : string.Empty);
 
                 if (w.Dot.color != row.Color) w.Dot.color = row.Color;
 
@@ -146,7 +192,6 @@ namespace PoseSnake.UI
                     w.Self = self;
                     w.Bg.color = self ? new Color(0.71f, 1f, 0.34f, 0.16f) : new Color(0f, 0f, 0f, 0f);
                     w.SelfBar.enabled = self;
-                    w.Name.color = self ? new Color(0.92f, 1f, 0.82f, 1f) : new Color(0.86f, 0.92f, 0.96f, 1f);
                 }
                 if (w.Dead != dead)
                 {
@@ -178,4 +223,3 @@ namespace PoseSnake.UI
         }
     }
 }
-

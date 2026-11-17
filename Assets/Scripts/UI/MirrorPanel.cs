@@ -9,8 +9,10 @@ namespace PoseSnake.UI
     /// <summary>
     /// 镜像框（摄像头画面占位 + 上半身骨架 + 四角取景框 + LIVE 呼吸点 + 1P/2P 徽标 + 速度倍率条 + 举手准备进度）。
     /// 玩法职责：把「识别到底有没有在工作」直接画给玩家看，同时是「点一下展开局内信息」的热区。
-    /// 画面本身由 SDK / Boot 通过 SetCameraTexture 注入；没有画面就显示灰色占位与「摄像头未就绪」，
-    /// 绝不假装有画面。骨架坐标来自 PoseDebug.Landmarks（已是镜像后的相机像素坐标），
+    /// 尺寸口径 = Web 原版 <c>#uiBar .cam-box</c>（单人 320×180 = 16:9，双人 268×150.75，同一个 16:9 比例），
+    /// 由 <see cref="HudView"/> 按 <see cref="HudLayout"/> 传进来；画面本身由 SDK / Boot 通过 SetCameraTexture 注入，
+    /// 没有画面就显示灰色占位与「摄像头未就绪」，绝不假装有画面。
+    /// 骨架坐标来自 PoseDebug.Landmarks（已是镜像后的相机像素坐标），
     /// 这里按 object-fit: cover 的同一套映射铺进框里（对应 pose.js 的 drawSkeleton）。
     /// 所有线段 / 圆点都是预建的 Image，逐帧只改位置与显隐，不产生 GC。
     /// </summary>
@@ -18,9 +20,12 @@ namespace PoseSnake.UI
     {
         private const int BoneCount = 8;
         private const int DotCount = 3;
-        private const float BoneThickness = 2.4f;
-        private const float RulerThickness = 1.4f;
-        private const float ArmThickness = 2.2f;
+        private const float BoneThickness = 3f;
+        private const float RulerThickness = 1.8f;
+        private const float ArmThickness = 2.6f;
+
+        /// <summary>速度条底带高度（Web <c>#uiBar .cam-box .cam-speed height: 42px</c>）。</summary>
+        private const float SpeedStripH = 42f;
 
         /// <summary>上半身骨架连线（关节下标与 PoseSourceBase 的稳定布局一致，与 pose.js 的 SKELETON_EDGES 同序）。</summary>
         private static readonly int[] BoneA =
@@ -70,27 +75,28 @@ namespace PoseSnake.UI
         }
 
         /// <summary>建一个镜像框。onClick 是「点镜像框展开 / 收起局内信息」的回调。</summary>
-        public void Build(RectTransform parent, int playerIndex, bool split, Action onClick)
+        public void Build(RectTransform parent, int playerIndex, bool split, float width, float height, Action onClick)
         {
             _root = UiKit.NewRect("Mirror" + (playerIndex + 1), parent);
-            _w = UiLayout.MirrorW;
-            _h = UiLayout.MirrorH;
+            _w = width;
+            _h = height;
             _root.sizeDelta = new Vector2(_w, _h);
 
             Image bg = UiKit.NewPanel("Bg", _root, new Color(0.02f, 0.04f, 0.07f, 0.96f));
             UiKit.Stretch(bg.rectTransform);
-            Image border = UiKit.NewPanel("Border", _root, new Color(0.337f, 0.910f, 1f, 0.28f));
+            // 边框：Web border 2px rgba(86,232,255,.55)；这里用「外圈描边 + 内层实底」模拟
+            Image border = UiKit.NewPanel("Border", _root, new Color(0.337f, 0.910f, 1f, 0.55f));
             UiKit.Stretch(border.rectTransform);
             Image inner = UiKit.NewPanel("Inner", border.rectTransform, new Color(0.01f, 0.02f, 0.04f, 1f));
-            UiKit.Stretch(inner.rectTransform, 1.5f, 1.5f, 1.5f, 1.5f);
+            UiKit.Stretch(inner.rectTransform, 2f, 2f, 2f, 2f);
 
             _placeholder = UiKit.NewImage("Placeholder", _root, null, UiKit.PlaceholderBg);
             UiKit.Stretch(_placeholder.rectTransform, 2f, 2f, 2f, 2f);
-            _placeholderText = UiKit.NewText("PlaceholderText", _root, UiTexts.CameraNotReady, 13,
+            _placeholderText = UiKit.NewText("PlaceholderText", _root, UiTexts.CameraNotReady, 14,
                 new Color(0.62f, 0.70f, 0.76f, 1f), TextAnchor.MiddleCenter);
             UiKit.Stretch(_placeholderText.rectTransform, 8f, 8f, 8f, 8f);
 
-            // 摄像头画面（RawImage；uvRect 宽度取 -1 让画面水平镜像，和玩家照镜子一致）
+            // 摄像头画面（RawImage；uvRect 的 cover 裁切 + 镜像方向统一走 UiKit.ApplyCameraUv）
             RectTransform feedRt = UiKit.NewRect("Feed", _root);
             UiKit.Stretch(feedRt, 2f, 2f, 2f, 2f);
             _feed = feedRt.gameObject.AddComponent<RawImage>();
@@ -98,7 +104,7 @@ namespace PoseSnake.UI
             _feed.color = new Color(0.72f, 0.78f, 0.82f, 1f);
             // uvRect：Android 的 SDK 原生纹理是 X/Y 双反（CameraImageOrientation.BottomLeftFlippedBoth），
             // 只翻 X 会变成"左右对、上下颠倒"。这里按平台给两种 UV：
-            //   · Android：Rect(0,1,1,-1) = 只翻 Y → 净效果与骨架（ForceMirror 后是水平镜像 + y 向下）一致
+            //   · Android：Rect(1,1,-1,-1) = 只翻 Y → 净效果与骨架（ForceMirror 后是水平镜像 + y 向下）一致
             //   · 其它（Editor Bridge JPEG）：保持原来的水平镜像
             _feed.uvRect = Application.platform == RuntimePlatform.Android
                 ? new Rect(1f, 1f, -1f, -1f)
@@ -119,7 +125,7 @@ namespace PoseSnake.UI
             {
                 _dots[i] = UiKit.NewImage("Dot" + i, _overlay, UiKit.CircleSprite(),
                     i == 0 ? new Color(1f, 0.88f, 0.43f, 1f) : new Color(0.75f, 0.63f, 1f, 1f));
-                _dots[i].rectTransform.sizeDelta = new Vector2(i == 0 ? 7f : 5f, i == 0 ? 7f : 5f);
+                _dots[i].rectTransform.sizeDelta = new Vector2(i == 0 ? 8f : 6f, i == 0 ? 8f : 6f);
                 _dots[i].enabled = false;
             }
             _neckLabel = UiKit.NewText("NeckLabel", _overlay, "0", 10, new Color(0.8f, 0.72f, 1f, 1f), TextAnchor.MiddleCenter);
@@ -129,49 +135,81 @@ namespace PoseSnake.UI
 
             BuildCorners();
 
-            // LIVE 呼吸点
+            // 摄像头录制点（Web .cam-rec：右上 9/9，14×14 呼吸红点）+ LIVE 文案（本工程补充）
             _liveDot = UiKit.NewImage("LiveDot", _root, UiKit.CircleSprite(), UiKit.Danger);
-            _liveDot.rectTransform.sizeDelta = new Vector2(7f, 7f);
-            UiKit.Place(_liveDot.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(9f, -9f), new Vector2(7f, 7f));
-            Text liveText = UiKit.NewText("LiveText", _root, UiTexts.LiveTag, 10, new Color(1f, 0.62f, 0.72f, 0.95f), TextAnchor.MiddleLeft);
-            UiKit.Place(liveText.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -8f), new Vector2(36f, 10f));
+            UiKit.Place(_liveDot.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f),
+                new Vector2(-9f, -9f), new Vector2(14f, 14f));
+            Text liveText = UiKit.NewText("LiveText", _root, UiTexts.LiveTag, 10,
+                new Color(1f, 0.62f, 0.72f, 0.95f), TextAnchor.MiddleRight);
+            UiKit.Place(liveText.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f),
+                new Vector2(-27f, -8f), new Vector2(44f, 14f));
 
-            // 1P / 2P 徽标（只有双人模式显示）
-            _tagBg = UiKit.NewPanel("TagBg", _root, new Color(0.72f, 1f, 0.34f, 0.9f));
-            _tagBg.rectTransform.sizeDelta = new Vector2(30f, 18f);
-            UiKit.Place(_tagBg.rectTransform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-8f, -7f), new Vector2(30f, 18f));
+            // 1P / 2P 徽标（Web .cam-tag：左上 8/9，只有双人模式显示）
+            _tagBg = UiKit.NewPanel("TagBg", _root, new Color(0.016f, 0.039f, 0.078f, 0.82f));
             _tag = UiKit.NewText("Tag", _tagBg.transform, playerIndex == 0 ? UiTexts.Player1Tag : UiTexts.Player2Tag,
-                11, UiKit.LimeInk, TextAnchor.MiddleCenter);
+                10, UiKit.Lime, TextAnchor.MiddleCenter);
             UiKit.Stretch(_tag.rectTransform, 2f, 0f, 2f, 0f);
+            UiKit.Place(_tagBg.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(9f, -8f), new Vector2(32f, 20f));
+            Image tagEdge = UiKit.NewPanel("TagEdge", _tagBg.transform, new Color(0.714f, 1f, 0.341f, 0.62f));
+            UiKit.Stretch(tagEdge.rectTransform);
+            tagEdge.raycastTarget = false;
             UiKit.SetActive(_tagBg, split);
 
-            // 速度倍率条：下沿一条横槽 + 右侧读数（如 1.00×）
-            _speedValue = UiKit.NewText("SpeedValue", _root, "1.00×", 12, UiKit.Cyan, TextAnchor.MiddleRight);
-            UiKit.Place(_speedValue.rectTransform, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-8f, 7f), new Vector2(64f, 14f));
-            _speedSlot = new UiTextSlot(_speedValue);
-            Image track = UiKit.NewImage("SpeedTrack", _root, UiKit.RoundSprite(2), new Color(1f, 1f, 1f, 0.14f));
-            UiKit.Place(track.rectTransform, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(8f, 11f), new Vector2(120f, 4f));
+            // 速度条：底部整条 42 高的暗带（Web .cam-speed），左侧 26px 读数 + 右侧 10px 轨道
+            Image strip = UiKit.NewImage("SpeedStrip", _root, null, new Color(0.008f, 0.039f, 0.078f, 0.72f));
+            RectTransform stripRt = strip.rectTransform;
+            stripRt.anchorMin = new Vector2(0f, 0f);
+            stripRt.anchorMax = new Vector2(1f, 0f);
+            stripRt.pivot = new Vector2(0.5f, 0f);
+            stripRt.offsetMin = new Vector2(2f, 2f);
+            stripRt.offsetMax = new Vector2(-2f, 2f + SpeedStripH);
+            Image track = UiKit.NewImage("SpeedTrack", strip.transform, UiKit.RoundSprite(2), new Color(0.024f, 0.086f, 0.141f, 0.86f));
+            RectTransform trackRt = track.rectTransform;
+            trackRt.anchorMin = new Vector2(0f, 0.5f);
+            trackRt.anchorMax = new Vector2(1f, 0.5f);
+            trackRt.pivot = new Vector2(0f, 0.5f);
+            trackRt.offsetMin = new Vector2(104f, -5f);
+            trackRt.offsetMax = new Vector2(-12f, 5f);
             Image fill = UiKit.NewImage("SpeedFill", track.transform, UiKit.RoundSprite(2), UiKit.Cyan);
             _speedFill = fill.rectTransform;
             UiKit.SetProgress(_speedFill, 0.4f);
 
-            // 举手准备进度：只在等待开局时出现
+            _speedValue = UiKit.NewText("SpeedValue", strip.transform, "1.00×", 26, UiKit.TextMain, TextAnchor.MiddleLeft);
+            UiKit.Place(_speedValue.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(12f, 0f), new Vector2(92f, 30f));
+            UiKit.Bold(_speedValue);
+            _speedSlot = new UiTextSlot(_speedValue);
+
+            // 举手准备进度：只在等待开局时出现，压在速度条上方
             _readyRoot = UiKit.NewRect("Ready", _root);
-            UiKit.Place(_readyRoot, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 24f), new Vector2(150f, 14f));
+            RectTransform readyRt = _readyRoot;
+            readyRt.anchorMin = new Vector2(0f, 0f);
+            readyRt.anchorMax = new Vector2(1f, 0f);
+            readyRt.pivot = new Vector2(0.5f, 0f);
+            readyRt.offsetMin = new Vector2(12f, SpeedStripH + 8f);
+            readyRt.offsetMax = new Vector2(-12f, SpeedStripH + 24f);
             Image readyBg = UiKit.NewImage("ReadyBg", _readyRoot, UiKit.RoundSprite(3), new Color(0.05f, 0.1f, 0.15f, 0.9f));
             UiKit.Stretch(readyBg.rectTransform);
-            _readyLabel = UiKit.NewText("ReadyLabel", _readyRoot, UiTexts.RaiseReady, 10, new Color(0.82f, 0.95f, 1f, 0.95f), TextAnchor.MiddleLeft);
-            UiKit.Stretch(_readyLabel.rectTransform, 6f, 0f, 70f, 0f);
+            _readyLabel = UiKit.NewText("ReadyLabel", _readyRoot, UiTexts.RaiseReady, 10,
+                new Color(0.82f, 0.95f, 1f, 0.95f), TextAnchor.MiddleLeft);
+            UiKit.Stretch(_readyLabel.rectTransform, 6f, 0f, 76f, 0f);
             Image readyTrack = UiKit.NewImage("ReadyTrack", _readyRoot, UiKit.RoundSprite(2), new Color(1f, 1f, 1f, 0.16f));
-            UiKit.Place(readyTrack.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-5f, 0f), new Vector2(76f, 5f));
+            RectTransform readyTrackRt = readyTrack.rectTransform;
+            readyTrackRt.anchorMin = new Vector2(1f, 0.5f);
+            readyTrackRt.anchorMax = new Vector2(1f, 0.5f);
+            readyTrackRt.pivot = new Vector2(1f, 0.5f);
+            readyTrackRt.anchoredPosition = new Vector2(-5f, 0f);
+            readyTrackRt.sizeDelta = new Vector2(76f, 5f);
             _readyFillImage = UiKit.NewImage("ReadyFill", readyTrack.transform, UiKit.RoundSprite(2), UiKit.Lime);
             _readyFill = _readyFillImage.rectTransform;
             UiKit.SetProgress(_readyFill, 0f);
             UiKit.SetActive(_readyRoot, false);
 
             // 未识别原因（骨架画不出来时，至少知道是「没人」还是「肩不可见」）
-            _reason = UiKit.NewText("Reason", _root, string.Empty, 12, new Color(1f, 0.72f, 0.80f, 1f), TextAnchor.MiddleCenter);
-            UiKit.Place(_reason.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -32f), new Vector2(_w - 20f, 16f));
+            _reason = UiKit.NewText("Reason", _root, string.Empty, 13, new Color(1f, 0.72f, 0.80f, 1f), TextAnchor.MiddleCenter);
+            UiKit.Place(_reason.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -34f),
+                new Vector2(_w - 20f, 18f));
 
             // 点击热区：点镜像框 = 展开 / 收起局内信息（放在最上层，保证整块都能点）
             Image click = UiKit.NewImage("Click", _root, null, new Color(0f, 0f, 0f, 0f));
@@ -182,6 +220,22 @@ namespace PoseSnake.UI
             button.transition = Selectable.Transition.None;
             UiKit.NavOff(button);
             if (onClick != null) button.onClick.AddListener(delegate { onClick(); });
+        }
+
+        /// <summary>
+        /// 改镜像框尺寸（单人 320×180 ↔ 双人 268×150.75 切换时由 HudView 调）。
+        /// 骨架的 cover 映射与摄像头 uvRect 都按宽高实时算，所以这里必须同步 <see cref="_w"/> / <see cref="_h"/>，
+        /// 否则会出现「画面裁切变了、骨架还按旧框算」的错位。
+        /// </summary>
+        public void SetSize(float width, float height)
+        {
+            if (width <= 1f || height <= 1f) return;
+            if (Mathf.Abs(width - _w) < 0.01f && Mathf.Abs(height - _h) < 0.01f) return;
+            _w = width;
+            _h = height;
+            if (_root != null) _root.sizeDelta = new Vector2(_w, _h);
+            if (_reason != null) _reason.rectTransform.sizeDelta = new Vector2(_w - 20f, 18f);
+            ApplyFeedUv();
         }
 
         /// <summary>注入摄像头画面；传 null 回到灰色占位。</summary>
@@ -205,7 +259,7 @@ namespace PoseSnake.UI
         {
             if (_feed == null) return;
 
-            float panelAspect = 2.03f;                       // 240x118 的兜底值
+            float panelAspect = UiLayout.MirrorW / UiLayout.MirrorH;   // 16:9 兜底（单人与双人同一个比例）
             RectTransform feedRt = _feed.rectTransform;
             if (feedRt != null && feedRt.rect.height > 1f && feedRt.rect.width > 1f)
             {
@@ -405,9 +459,11 @@ namespace PoseSnake.UI
 
         private void BuildCorners()
         {
-            // 四角取景框：每个角两条短线（8 根），只建一次，纯静态
-            float len = 18f;
-            Color c = new Color(0.34f, 0.91f, 1f, 0.75f);
+            // 四角取景框（Web .cam-frame i：22×22、3px 边框、内缩 5px）
+            float len = 22f;
+            float thick = 3f;
+            float inset = 5f;
+            Color c = new Color(0.34f, 0.91f, 1f, 0.9f);
             for (int corner = 0; corner < 4; corner++)
             {
                 bool left = corner == 0 || corner == 2;
@@ -416,13 +472,10 @@ namespace PoseSnake.UI
                 Vector2 pivot = anchor;
                 Vector2 sign = new Vector2(left ? 1f : -1f, top ? -1f : 1f);
                 Image h = UiKit.NewLine("CornerH" + corner, _root, c);
-                UiKit.Place(h.rectTransform, anchor, pivot, new Vector2(sign.x * 4f, sign.y * 4f), new Vector2(len, 1.6f));
+                UiKit.Place(h.rectTransform, anchor, pivot, new Vector2(sign.x * inset, sign.y * inset), new Vector2(len, thick));
                 Image v = UiKit.NewLine("CornerV" + corner, _root, c);
-                UiKit.Place(v.rectTransform, anchor, pivot, new Vector2(sign.x * 4f, sign.y * 4f), new Vector2(1.6f, len));
+                UiKit.Place(v.rectTransform, anchor, pivot, new Vector2(sign.x * inset, sign.y * inset), new Vector2(thick, len));
             }
         }
     }
 }
-
-
-

@@ -173,6 +173,8 @@ namespace PoseSnake.Presentation
         private Vector2[] _pts = new Vector2[64];
         private Vector2[] _pts2 = new Vector2[128];
         private Color32[] _cols = new Color32[64];
+        /// <summary>主体条带内部的逐点高光脊色（与 <see cref="_cols"/> 同一份网格，喂 StripGradRidge）。</summary>
+        private Color32[] _colsRidge = new Color32[64];
         private float[] _half = new float[64];
 
         // ------------------------------------------------------------------
@@ -470,6 +472,7 @@ namespace PoseSnake.Presentation
             _pts = new Vector2[want];
             _pts2 = new Vector2[want];
             _cols = new Color32[want];
+            _colsRidge = new Color32[want];
             _half = new float[want];
         }
 
@@ -845,8 +848,8 @@ namespace PoseSnake.Presentation
                     _pts[k] = new Vector2(lane.X + wob, StageBaseY + lane.Height * up);
                 }
 
-                // 头的位置在这里就按值取下来：DrawLaneBody 之后 _pts 会被任何就地修改（高光偏移等）
-                // 影响，蛇头绝不能再回头读这个共享缓冲，否则会画到别人的位置（漂浮头 / 串头）。
+                // 头的位置在这里就按值取下来：DrawLaneBody 内部会把 _pts 就地细分（SubdivideLane），
+                // 蛇头绝不能再回头读这个共享缓冲，否则会画到别人的位置（漂浮头 / 串头）。
                 Vector2 headWorld = _pts[0];
 
                 DrawLaneBody(art.Painter, lane, n);
@@ -866,7 +869,11 @@ namespace PoseSnake.Presentation
             }
         }
 
-        /// <summary>蛇身三层 + 高光 + 鳞纹（对应 render.js drawSnake 471-592 行的层级）。</summary>
+        /// <summary>
+        /// 蛇身三层 + 内部高光 + 鳞纹（对应 render.js drawSnake 471-592 行的层级）。
+        /// 高光不再单独叠一条半透明条带（那会在重叠处把 alpha 叠成 2× → 亮格），
+        /// 而是与局内一样烘进主体条带的横截面（<see cref="MeshPainter.StripGradRidge"/>）。
+        /// </summary>
         private void DrawLaneBody(MeshPainter p, Lane lane, int n)
         {
             float r = lane.Radius;
@@ -903,29 +910,28 @@ namespace PoseSnake.Presentation
             p.Strip(_pts, n, outlineR, PresPalette.SnakeOutline);
             p.Disc(_pts[n - 1], outlineR, PresConst.Snake.CapSegments, PresPalette.SnakeOutline);
 
-            // 3. 身体主体：四段渐变烘进顶点色（从蛇头到蛇尾取色）
+            // 3. 身体主体 + 内部高光：**同一个不透明条带**里一次画完（MeshPainter.StripGradRidge）。
+            // 旧写法是"主体 StripGrad + 再叠一条半透明高光条带"：条带的每个四边形是独立三角形，
+            // 竖直蛇柱在摆动处左右四边形互相重叠 → 0.22 的 alpha 叠成 0.40，沿身体就是一片片**亮格**
+            // （真机上看到的"一节一节的色带"）。不透明条带自身重叠不叠色（颜色相同），
+            // 所以把高光脊烘进主体的横截面即彻底消除该现象 —— 与局内 Renderer.DrawSnakeBody 同一口径、同一组参数。
+            // 脊心 = 原版"把高光带沿屏幕 y 平移 0.36R"在横截面上的投影（ridgeOffset × 法线的 y 分量），
+            // 竖直段自动落回正中；脊宽 0.6R，填充是以脊心为峰、两侧线性落回主体色的渐变（顶点色插值天然给出）。
             for (int i = 0; i < n; i++)
             {
                 float t = n > 1 ? (float)i / (n - 1) : 0f;
-                _cols[i] = lane.Body.Eval(t);
+                Color32 body = lane.Body.Eval(t);   // 四段渐变（从蛇头到蛇尾取色）
+                _cols[i] = body;
+                // 高光由**这一节的主体色**派生：和局内一样，亮部永远比主体略亮，不会出现独立的一条灰白带
+                _colsRidge[i] = PresColor.Mix(body, Color.white, PresConst.Snake.HighlightAlpha);
                 _half[i] = r;
             }
-            p.StripGrad(_pts, n, _half, _cols);
+            p.StripGradRidge(_pts, n, _half, _cols, _colsRidge,
+                PresConst.Snake.HighlightOffset, PresConst.Snake.HighlightWidth);
             // 圆头圆尾（原型 lineCap = round）
             p.Disc(_pts[n - 1], r * 0.98f, PresConst.Snake.CapSegments, lane.Body.Eval(1f));
 
-            // 4. 内部高光：沿屏幕上方偏移 R x 0.36 的一条细带。
-            //    偏移只在副本 _pts2 上做 —— _pts 是"头在哪"的唯一依据，绝不就地平移，
-            //    免得将来有人在中间插入 return / continue 时把偏移留在缓冲里，下一次画头就跑位。
-            for (int i = 0; i < n; i++)
-            {
-                _half[i] = r * PresConst.Snake.HighlightWidth * 0.5f;
-                _cols[i] = PresPalette.SnakeHighlight;
-            }
-            OffsetCopy(_pts, _pts2, n, r * PresConst.Snake.HighlightOffset);
-            p.StripGrad(_pts2, n, _half, _cols);
-
-            // 5. 背脊鳞纹（render.js 569-592 行）：隔一点一道小弧，读作"立起来的活蛇"
+            // 4. 背脊鳞纹（render.js 569-592 行）：隔一点一道小弧，读作"立起来的活蛇"
             for (int i = 3; i < n - 1; i += 2)
             {
                 float t = (float)i / (n - 1);
@@ -997,18 +1003,6 @@ namespace PoseSnake.Presentation
             p.QuadGrad(new Vector2(view.xMin, bottom), new Vector2(view.xMax, bottom),
                        new Vector2(view.xMax, top), new Vector2(view.xMin, top),
                        bottomColor, bottomColor, topColor, topColor);
-        }
-
-        /// <summary>
-        /// 把点列复制到另一块缓冲并整体竖向平移（高光条偏移用）。
-        /// **不就地改源数组** —— 源数组是"头在哪"的依据，就地平移一旦漏还原就会让蛇头跑位。
-        /// </summary>
-        private static void OffsetCopy(Vector2[] src, Vector2[] dst, int count, float dy)
-        {
-            if (src == null || dst == null) return;
-            if (count > src.Length) count = src.Length;
-            if (count > dst.Length) count = dst.Length;
-            for (int i = 0; i < count; i++) dst[i] = new Vector2(src[i].x, src[i].y + dy);
         }
 
         // ------------------------------------------------------------------
