@@ -1,0 +1,112 @@
+[
+ {
+  "id": "a1_spicy",
+  "name": "A1_spicy",
+  "bodyColor": [
+   226,
+   137,
+   71
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "a2_shy",
+  "name": "A2_shy",
+  "bodyColor": [
+   128,
+   200,
+   187
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "a3_gym",
+  "name": "A3_gym",
+  "bodyColor": [
+   129,
+   204,
+   97
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "a4_drama",
+  "name": "A4_drama",
+  "bodyColor": [
+   185,
+   80,
+   193
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "a5_lazy",
+  "name": "A5_lazy",
+  "bodyColor": [
+   113,
+   189,
+   179
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "b1_boba",
+  "name": "B1_boba",
+  "bodyColor": [
+   161,
+   110,
+   209
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "b2_selfie",
+  "name": "B2_selfie",
+  "bodyColor": [
+   182,
+   172,
+   173
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "b3_miser",
+  "name": "B3_miser",
+  "bodyColor": [
+   207,
+   167,
+   67
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "b4_gamer",
+  "name": "B4_gamer",
+  "bodyColor": [
+   121,
+   136,
+   227
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "b5_diva",
+  "name": "B5_diva",
+  "bodyColor": [
+   209,
+   133,
+   174
+  ],
+  "headFrac": 0.5614
+ },
+ {
+  "id": "c1_panda",
+  "name": "熬夜熊猫",
+  "bodyColor": [
+   158,
+   158,
+   164
+  ],
+  "headFrac": 0.5614
+ }
+]
