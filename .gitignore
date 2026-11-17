@@ -48,3 +48,11 @@ Thumbs.db
 .idea/
 *.swp
 *~
+
+# ==== 原型目录（Web 版本，另存）与工具产物 ====
+pose-snake/
+Probe.dll
+pose-snake-*.md
+
+# ==== MCP / 编辑器截图产物 ====
+Assets/Screenshots/
