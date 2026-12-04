@@ -90,31 +90,5 @@ namespace PoseSnake.Ai
             return AssignStyles(RngStreams.Round, aiCount);
         }
 
-        /// <summary>
-        /// 洗牌后顺次取前 aiCount 款蛇头造型：池子 9 款、AI 7 只 ⇒ 一局之内保证不重复，每局有 2 款缺席。
-        /// 关掉开关（HeadStyle.Enabled 或 Tuning.HeadStyleOn）时返回全 null = 所有 AI 回到原版蛇头。
-        /// 玩家蛇头不参与分配，所以调用方只需按 AI 顺序取用。
-        /// </summary>
-        public static string[] AssignHeadStyles(DeterministicRng rng, int aiCount, bool headStyleOn)
-        {
-            int n = aiCount < 0 ? 0 : aiCount;
-            string[] result = new string[n];
-            bool on = GameConfig.Ai.HeadStyle.Enabled && headStyleOn;
-            string[] source = on ? GameConfig.Ai.HeadStyle.Pool : null;
-            if (source == null || source.Length == 0) return result;
-
-            string[] pool = new string[source.Length];
-            for (int i = 0; i < source.Length; i++) pool[i] = source[i];
-            Shuffle(pool, rng);
-
-            for (int i = 0; i < n && i < pool.Length; i++) result[i] = pool[i];
-            return result;
-        }
-
-        /// <summary>用单局流（RngStreams.Round）分配蛇头造型；headStyleOn 传 Tuning.HeadStyleOn。</summary>
-        public static string[] AssignHeadStyles(int aiCount, bool headStyleOn)
-        {
-            return AssignHeadStyles(RngStreams.Round, aiCount, headStyleOn);
-        }
     }
 }

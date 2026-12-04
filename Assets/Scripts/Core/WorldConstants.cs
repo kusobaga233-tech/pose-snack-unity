@@ -31,9 +31,6 @@ namespace PoseSnake.Core
         /// <summary>50 次都失败时的兜底抖动范围：世界中心 ±300（game.js 第 1171~1172 行）。</summary>
         public const float SpawnFallbackRange = 300f;
 
-        /// <summary>开局 AI 出生点离所有活蛇的最小距离（game.js 第 222 行 900）。GDD 3.3「≥900 世界单位」。</summary>
-        public const float AiInitialSpawnMinDist = 900f;
-
         /// <summary>玩家复活点离所有活蛇的最小距离（game.js 第 803 行 1100）。GDD 3.11「玩家 ≥1100」。</summary>
         public const float PlayerRespawnMinDist = 1100f;
 

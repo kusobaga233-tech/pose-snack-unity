@@ -14,8 +14,18 @@ namespace PoseSnake.Ai
         // 中性参数：等价于改造前的 bend / extend 链路，用来锁住基线
         // ------------------------------------------------------------------
 
-        /// <summary>AI_TURN_EASE（ai.js 第 54 行 = 0.72 + (1.32-0.72) × 0.62）。玩家侧没有这个量，恒为 1。</summary>
-        public const float TurnEase = 1.092f;
+        /// <summary>
+        /// AI 的转向能力倍率（ai.js 第 54 行的 AI_TURN_EASE = 0.72 + (1.32-0.72) × 0.62，玩家侧没有这个量，恒为 1）。
+        ///
+        /// **2026-11 重标：1.092 → 1.30。** 最小转弯半径改成"恒为 77px（3.5 × 基准身体半径）"之后，
+        /// AI 的等效半径 = 77 / (个体 skill × TurnEase × 难度 TurnFactor)，按 0.62~0.96 的 skill 算是 81~126px，
+        /// 而旧版固定角速度下只有约 30~46px —— 转弯能力掉了 2.5 倍，"看到再急转"这套躲让策略直接失效
+        /// （实测：把它留在 1.092，撞墙 3.2 次/局、平均存活 22.4 秒；抬到 1.30 后同样 200 局撞墙回落到 5.2 之前
+        /// 的总死亡从 28.5 降到 26.5，自撞占比同时从 25.5% 回到 31%）。
+        /// 只补回丢掉的一部分（半径 68~106px，玩家是 77px），没有把 AI 变得比玩家更灵活：
+        /// 只有 skill 最高的那一只（0.96 × 1.30 × 0.901 = 1.12）略高于玩家，与"难度拉满时本来就允许 AI 更灵活"一致。
+        /// </summary>
+        public const float TurnEase = 1.30f;
 
         /// <summary>AI_WOBBLE_GAIN（ai.js 第 59 行）：wobble = sin(phase) × amp × 该值；amp ≤ 0.75 ⇒ 幅度 ≤ 0.1125 弧度。</summary>
         public const float WobbleGain = 0.15f;
@@ -94,8 +104,22 @@ namespace PoseSnake.Ai
         /// <summary>墙体回推量的除数（ai.js 第 522~525 行 (m - px) / 60）。</summary>
         public const float WallPushRange = 60f;
 
-        /// <summary>他人身体斥力增益（ai.js 第 545 行 k = 1.6 × sense × …）。</summary>
-        public const float HazardPushGain = 1.6f;
+        /// <summary>
+        /// 贴墙斥力的峰值权重：头贴到撞墙判定线时，径向斥力项在合成方向里的权重（距离越远平方衰减）。
+        /// 与现有权重同一量级、但排在食物之后：食物 0.55~1.60、危险避让上限 2.2×sense（≈2.0），
+        /// 本项峰值 1.5 —— 近墙时压得住食物（不然 AI 会贴边吃豆送到墙上），又低于满额危险避让
+        ///（躲别人的身体仍是最高优先级）。距墙 100px 时只剩 0.51，AI 不会因为怕墙就不敢靠边吃。
+        /// </summary>
+        public const float WallAvoidGain = 1.5f;
+
+        /// <summary>
+        /// 他人身体斥力增益（ai.js 第 545 行 k = 1.6 × sense × …）。
+        /// 2026-11 重标 1.6 → 2.4：撞别人躯干的判定从 17.2 涨到 44.3 之后，40px 处的斥力已经压不住
+        /// 「追食物」那股 0.55~1.0 的权重（AI 会在"看得见"的距离上撞上去）。把近场斥力抬到 2.4，
+        /// 配合 GameConfig.Ai.AvoidRadius 230 → 260，撞躯干 10.0 → 7.2 次/局；感知半径只放宽 13%，
+        /// 所以 AI 不会整体变怂（互咬仍占 AI 死亡的 49%，近距采样率持平）。
+        /// </summary>
+        public const float HazardPushGain = 2.4f;
 
         /// <summary>「对方明显比自己长」的判定比例（ai.js 第 544 行 length > length × 1.15），畏强风格据此放大避让。</summary>
         public const float FleeBiggerRatio = 1.15f;

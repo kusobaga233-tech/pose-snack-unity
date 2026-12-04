@@ -10,8 +10,11 @@ namespace PoseSnake.Config
     [System.Serializable]
     public struct Tuning
     {
-        /// <summary>基础转向角速度（弧度/秒），对应 CONFIG.turn.rate。</summary>
-        public float TurnRate;
+        /// <summary>
+        /// 最小转弯半径倍率（× 基准身体半径 22），对应 CONFIG.turn.minRadiusMul —— 取代旧的固定角速度 rate。
+        /// 满舵轨迹半径 = GameConfig.TurnRadius(本值)，角速度 = 速度 / 半径（曲率上限 = 1 / 半径）。
+        /// </summary>
+        public float MinRadiusMul;
 
         /// <summary>「越大越慢」的最大减速比例，对应 CONFIG.slowdown.strength。</summary>
         public float SlowStrength;
@@ -34,8 +37,6 @@ namespace PoseSnake.Config
         /// <summary>大蛇最大加粗倍率 1.00~2.00（半径倍数），对应 CONFIG.snake.girth.default。</summary>
         public float GirthMax;
 
-        /// <summary>NPC 蛇头造型总开关（关掉 = 全部原版头），对应 CONFIG.ai.headStyle.enabled。</summary>
-        public bool HeadStyleOn;
 
         /// <summary>config.js 里 TUNING 的初值（每个字段都指回 GameConfig 的默认值，不重复写字面量）。</summary>
         public static Tuning Default
@@ -43,7 +44,7 @@ namespace PoseSnake.Config
             get
             {
                 Tuning t;
-                t.TurnRate = GameConfig.Turn.Rate;
+                t.MinRadiusMul = GameConfig.Turn.MinRadiusMul;
                 t.SlowStrength = GameConfig.Slowdown.Strength;
                 t.SlowScale = GameConfig.Slowdown.Scale;
                 t.RespawnFreeze = GameConfig.Player.RespawnFreeze;
@@ -51,7 +52,6 @@ namespace PoseSnake.Config
                 t.AiMistake = GameConfig.Ai.Difficulty.MistakeRate;
                 t.AiPressure = GameConfig.Ai.Pressure.Default;
                 t.GirthMax = GameConfig.Snake.Girth.Default;
-                t.HeadStyleOn = GameConfig.Ai.HeadStyle.Enabled;
                 return t;
             }
         }
@@ -63,7 +63,10 @@ namespace PoseSnake.Config
         public Tuning Clamped()
         {
             Tuning t = this;
-            t.TurnRate = Mathf.Clamp(t.TurnRate, GameConfig.Turn.RateMin, GameConfig.Turn.RateMax);
+            // 0 / 负数是"没有初始化"的手写 Tuning：退回默认倍率，别让它变成最急转弯
+            t.MinRadiusMul = t.MinRadiusMul <= 0f
+                ? GameConfig.Turn.MinRadiusMul
+                : Mathf.Clamp(t.MinRadiusMul, GameConfig.Turn.MinRadiusMulMin, GameConfig.Turn.MinRadiusMulMax);
             t.SlowStrength = Mathf.Clamp(t.SlowStrength, GameConfig.Slowdown.StrengthMin, GameConfig.Slowdown.StrengthMax);
             t.SlowScale = Mathf.Clamp(t.SlowScale, GameConfig.Slowdown.ScaleMin, GameConfig.Slowdown.ScaleMax);
             t.RespawnFreeze = TuningRules.FreezeSeconds(this);
@@ -78,22 +81,119 @@ namespace PoseSnake.Config
     /// <summary>
     /// 当前生效的 Tuning（进程内唯一一份）。设置面板写这里，SnakeRadius(int) 等无参派生量读这里。
     /// 规则代码需要按帧快照时先取一份局部变量再传下去，防止一帧之内被面板改到一半。
+    /// 持久化（2026-11-27，方案 B = **全局一份**，不分角色）：设置面板「体感 / 调试」那几个滑块
+    /// 不再只活在内存里 —— 每次落盘写 <c>poseSnakePose.*</c>（键名见下面的 Pref* 常量，浮点走
+    /// <see cref="PlayerPrefs.SetFloat"/>），第一次读 <see cref="Current"/> 时从 PlayerPrefs 装一次；
+    /// **缺键 = 现有出厂默认**（<see cref="Tuning.Default"/>），所以旧存档天然兼容、不需要版本号。
     /// </summary>
     public static class TuningStore
     {
-        private static Tuning _current = Tuning.Default;
+        /// <summary>体感调试参数的存档键前缀（全局一份，不分角色；全部键都在这个前缀下）。</summary>
+        public const string PrefPrefix = "poseSnakePose.";
 
-        /// <summary>当前生效的手感参数（写值时自动夹到合法区间）。</summary>
+        /// <summary>最小转弯半径倍率（× 身体半径）的存档键。</summary>
+        public const string PrefMinRadius = PrefPrefix + "MinTurnRadius";
+
+        /// <summary>体型减速强度的存档键。</summary>
+        public const string PrefSlowStrength = PrefPrefix + "SlowStrength";
+
+        /// <summary>减速尺度的存档键。</summary>
+        public const string PrefSlowScale = PrefPrefix + "SlowScale";
+
+        /// <summary>复活静止保护的存档键（秒）。</summary>
+        public const string PrefRespawnFreeze = PrefPrefix + "RespawnFreeze";
+
+        /// <summary>AI 难度系数的存档键。</summary>
+        public const string PrefAiLevel = PrefPrefix + "AiLevel";
+
+        /// <summary>AI 失误频率的存档键。</summary>
+        public const string PrefAiMistake = PrefPrefix + "AiMistake";
+
+        /// <summary>AI 压迫强度的存档键。</summary>
+        public const string PrefAiPressure = PrefPrefix + "AiPressure";
+
+        /// <summary>大蛇加粗（满额）倍率的存档键。</summary>
+        public const string PrefGirthMax = PrefPrefix + "GirthMax";
+
+
+        private static Tuning _current = Tuning.Default;
+        private static bool _loaded;
+
+        /// <summary>当前生效的手感参数（写值时自动夹到合法区间）。第一次读取时顺带从 PlayerPrefs 装一次。</summary>
         public static Tuning Current
         {
-            get { return _current; }
+            get
+            {
+                EnsureLoaded();
+                return _current;
+            }
             set { _current = value.Clamped(); }
         }
 
-        /// <summary>恢复 config.js 里的默认值（重开一局 / 设置面板「重置」按钮）。</summary>
+        /// <summary>
+        /// 从 PlayerPrefs 读 <c>poseSnakePose.*</c>（幂等；只在第一次读取 <see cref="Current"/> 时真正读一次）。
+        /// 缺键 → 保持出厂默认（<see cref="Tuning.Default"/>），所以旧存档 / 全新安装都是"现有默认值"。
+        /// 读不到（没有存档权限）也按出厂值走，绝不抛给调用方。
+        /// </summary>
+        public static void Load()
+        {
+            if (_loaded) return;
+            _loaded = true;
+
+            Tuning t = _current;
+            try
+            {
+                t.MinRadiusMul = PlayerPrefs.GetFloat(PrefMinRadius, t.MinRadiusMul);
+                t.SlowStrength = PlayerPrefs.GetFloat(PrefSlowStrength, t.SlowStrength);
+                t.SlowScale = PlayerPrefs.GetFloat(PrefSlowScale, t.SlowScale);
+                t.RespawnFreeze = PlayerPrefs.GetFloat(PrefRespawnFreeze, t.RespawnFreeze);
+                t.AiLevel = PlayerPrefs.GetFloat(PrefAiLevel, t.AiLevel);
+                t.AiMistake = PlayerPrefs.GetFloat(PrefAiMistake, t.AiMistake);
+                t.AiPressure = PlayerPrefs.GetFloat(PrefAiPressure, t.AiPressure);
+                t.GirthMax = PlayerPrefs.GetFloat(PrefGirthMax, t.GirthMax);
+            }
+            catch (System.Exception)
+            {
+                // 忽略：没有存档权限时按出厂值走（本局照常玩，只是不记）
+            }
+            _current = t.Clamped();
+        }
+
+        /// <summary>
+        /// 把 9 项手感参数写进 PlayerPrefs（键见上；**日志由调用方合并成一条**，这里不打日志）。
+        /// 只在设置面板的防抖落盘 / 恢复默认时调，不参与每帧热路径；写失败只吞异常，本局内存值照常生效。
+        /// </summary>
+        public static void Save()
+        {
+            try
+            {
+                Tuning t = _current;
+                PlayerPrefs.SetFloat(PrefMinRadius, t.MinRadiusMul);
+                PlayerPrefs.SetFloat(PrefSlowStrength, t.SlowStrength);
+                PlayerPrefs.SetFloat(PrefSlowScale, t.SlowScale);
+                PlayerPrefs.SetFloat(PrefRespawnFreeze, t.RespawnFreeze);
+                PlayerPrefs.SetFloat(PrefAiLevel, t.AiLevel);
+                PlayerPrefs.SetFloat(PrefAiMistake, t.AiMistake);
+                PlayerPrefs.SetFloat(PrefAiPressure, t.AiPressure);
+                PlayerPrefs.SetFloat(PrefGirthMax, t.GirthMax);
+                PlayerPrefs.Save();
+            }
+            catch (System.Exception)
+            {
+                // 忽略：存档不是玩法关键路径
+            }
+        }
+
+        /// <summary>恢复 config.js 里的默认值（只改内存；要连存档一起回默认请配合 <see cref="Save"/>）。</summary>
         public static void ResetToDefault()
         {
             _current = Tuning.Default;
+        }
+
+        private static void EnsureLoaded()
+        {
+            if (_loaded) return;
+            Load();
         }
     }
 

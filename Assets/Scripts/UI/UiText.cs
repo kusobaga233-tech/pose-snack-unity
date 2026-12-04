@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 using UnityEngine.UI;
 
 namespace PoseSnake.UI
@@ -56,12 +56,12 @@ namespace PoseSnake.UI
             return true;
         }
 
-        /// <summary>喂剩余时间（整数秒 + 是否限时）；同一秒内不写。</summary>
-        public bool SetRoundTime(float seconds, bool timed)
+        /// <summary>喂剩余时间（整数秒）；同一秒内不写。</summary>
+        public bool SetRoundTime(float seconds)
         {
             int total = UiFormat.CeilSeconds(seconds);
-            if (!_state.SetTime(total, timed)) return false;
-            if (_text != null) _text.text = UiFormat.RoundTimeOfSeconds(total, timed);
+            if (!_state.SetTime(total)) return false;
+            if (_text != null) _text.text = UiFormat.RoundTimeOfSeconds(total);
             return true;
         }
 

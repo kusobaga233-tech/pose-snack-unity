@@ -7,10 +7,14 @@ namespace PoseSnake.Core
     /// </summary>
     public enum CollisionOutcome
     {
-        /// <summary>头撞墙（世界边界内缩 Snake.WallPad）：无凶手，自己死。</summary>
+        /// <summary>头撞墙（判定线 = Snake.WallPad + 头视觉半径 1.12r）：无凶手，自己死（「撞墙即死」关掉时玩家只贴墙）。</summary>
         Wall = 0,
 
-        /// <summary>头撞自己身体（玩家 skip 9 / 0.62，AI skip 12 / 0.45）：无凶手，自己死。</summary>
+        /// <summary>
+        /// 头撞自己身体（判定半径 = 当前身体半径 × 0.95；扫描起点只看 SelfHit.Skip：玩家第 9 节、AI 第 12 节）：
+        /// 无凶手。**玩家与 AI 自撞都免死**，所以自撞免死之后本枚举**不再产出**（保留只为枚举值 / 旧录像兼容），
+        /// 重叠只留 [SelfHit] 诊断；同时撞墙时按 Wall 结算。
+        /// </summary>
         SelfHit = 1,
 
         /// <summary>正面相撞且长短分明：长的吞并短的（Killer = 赢家，Eaten = true）。</summary>
@@ -23,6 +27,9 @@ namespace PoseSnake.Core
         SideHit = 4,
 
         /// <summary>头撞别人躯干（从对方第 2 节起判）：撞的人死（Killer = 身体所属的蛇）。</summary>
-        BodyHit = 5
+        BodyHit = 5,
+
+        /// <summary>单向主动撞向带刺对手，本会吞并而改判为被反杀；仅算普通击杀。</summary>
+        PoisonSpike = 6
     }
 }

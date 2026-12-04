@@ -17,7 +17,15 @@ namespace PoseSnake.Presentation
     {
         private readonly List<Vector3> _verts;
         private readonly List<Color32> _colors;
+        private readonly List<Vector2> _uvs;
         private readonly List<int> _tris;
+
+        /// <summary>
+        /// 没有贴图的图元（占全场的 99.9%）统一用的 UV：主网格材质的贴图在原点处有一块纯白，
+        /// 采样它 = 颜色原样透传（与"贴图是 4×4 纯白"的旧行为逐位等价）。
+        /// ArenaCanvas.SetAtlas 会把它改成图集里那块纯白的中心；默认值对应 4×4 纯白贴图。
+        /// </summary>
+        public Vector2 WhiteUv = new Vector2(0.125f, 0.125f);
 
         public MeshPainter(int vertexCapacity, int indexCapacity)
         {
@@ -25,6 +33,7 @@ namespace PoseSnake.Presentation
             if (indexCapacity < 384) indexCapacity = 384;
             _verts = new List<Vector3>(vertexCapacity);
             _colors = new List<Color32>(vertexCapacity);
+            _uvs = new List<Vector2>(vertexCapacity);
             _tris = new List<int>(indexCapacity);
         }
 
@@ -40,6 +49,9 @@ namespace PoseSnake.Presentation
         /// <summary>颜色缓冲只读视图。</summary>
         public List<Color32> Colors { get { return _colors; } }
 
+        /// <summary>UV 缓冲只读视图（与顶点一一对应；只有 ArenaCanvas 启用了图集才会真正上传）。</summary>
+        public List<Vector2> Uvs { get { return _uvs; } }
+
         /// <summary>索引缓冲只读视图。</summary>
         public List<int> Triangles { get { return _tris; } }
 
@@ -48,6 +60,7 @@ namespace PoseSnake.Presentation
         {
             _verts.Clear();
             _colors.Clear();
+            _uvs.Clear();
             _tris.Clear();
         }
 
@@ -58,6 +71,7 @@ namespace PoseSnake.Presentation
             {
                 _verts.Capacity = vertexCapacity;
                 _colors.Capacity = vertexCapacity;
+                _uvs.Capacity = vertexCapacity;
             }
             if (indexCapacity > 0 && _tris.Capacity < indexCapacity) _tris.Capacity = indexCapacity;
         }
@@ -73,11 +87,20 @@ namespace PoseSnake.Presentation
                 && _tris.Count + indices <= PresConst.VertexHardLimit * 3 / 2;
         }
 
-        /// <summary>加一个顶点（z = 0）。</summary>
+        /// <summary>加一个顶点（z = 0，UV = 纯白块）。</summary>
         public void AddVert(float x, float y, Color32 c)
         {
             _verts.Add(new Vector3(x, y, 0f));
             _colors.Add(c);
+            _uvs.Add(WhiteUv);
+        }
+
+        /// <summary>加一个带 UV 的顶点（只有贴图图元用它，见 <see cref="TexturedQuad"/>）。</summary>
+        public void AddVertUv(float x, float y, Color32 c, Vector2 uv)
+        {
+            _verts.Add(new Vector3(x, y, 0f));
+            _colors.Add(c);
+            _uvs.Add(uv);
         }
 
         /// <summary>加一个三角形（顶点索引）。三角形绕序无关：材质 Cull Off。</summary>
@@ -139,6 +162,38 @@ namespace PoseSnake.Presentation
         public void Rect(float x0, float y0, float x1, float y1, Color32 c)
         {
             Quad(new Vector2(x0, y0), new Vector2(x1, y0), new Vector2(x1, y1), new Vector2(x0, y1), c);
+        }
+
+        /// <summary>
+        /// 带贴图的四边形 —— **世界 Mesh 里唯一的贴图图元**（道具图标）。
+        /// 为什么图标必须能在主网格里画：主网格里的层次由三角形的提交顺序决定，
+        /// 只有把图标和盘放进**同一次提交**里，两者才可能和蛇身保持同一个先后关系
+        /// （精灵层是独立 MeshRenderer，要么整体盖在主网格上、要么整体被背景盖住，没有中间态）。
+        /// 几何与 <see cref="ArtSpriteLayer.Push"/> 的四边形**逐角同构**（左下 → 右下 → 右上 → 左上，
+        /// 轴心居中），所以同一份 uv / 位置 / 尺寸 / 染色在两处画出来是同一个像素。
+        /// 顶点色仍然乘到贴图上（图标 PNG 是白剪影，类型色靠它）。
+        /// </summary>
+        /// <param name="uv">图集里的 uv 矩形（y 向上，与本工程的贴图口径一致）。</param>
+        public void TexturedQuad(Rect uv, Vector2 center, float rotRad, float w, float h, Color32 c)
+        {
+            if (!HasRoom(4, 6)) return;
+            float cos = Mathf.Cos(rotRad);
+            float sin = Mathf.Sin(rotRad);
+            float hx = w * 0.5f;
+            float hy = h * 0.5f;
+            int i = _verts.Count;
+            AddCorner(center, cos, sin, -hx, -hy, uv.xMin, uv.yMin, c);
+            AddCorner(center, cos, sin, hx, -hy, uv.xMax, uv.yMin, c);
+            AddCorner(center, cos, sin, hx, hy, uv.xMax, uv.yMax, c);
+            AddCorner(center, cos, sin, -hx, hy, uv.xMin, uv.yMax, c);
+            AddTri(i, i + 1, i + 2);
+            AddTri(i, i + 2, i + 3);
+        }
+
+        /// <summary>四边形的一个角（绕轴心旋转后平移）。</summary>
+        private void AddCorner(Vector2 center, float cos, float sin, float lx, float ly, float u, float v, Color32 c)
+        {
+            AddVertUv(center.x + lx * cos - ly * sin, center.y + lx * sin + ly * cos, c, new Vector2(u, v));
         }
 
         /// <summary>实心圆盘（单色）。</summary>
@@ -308,39 +363,18 @@ namespace PoseSnake.Presentation
         /// 宽条带（蛇身 / 蛇身光晕 / 内高光）：沿点列铺一条等宽的带子。
         /// 方向取相邻点的平均切线，拐弯处不会出现缺口（原型用 lineJoin = round）。
         /// </summary>
-        public void Strip(Vector2[] pts, int count, float halfWidth, Color32 c)
+        /// <param name="featherPx">外缘羽化宽度（世界单位，0 = 关闭 = 逐像素与旧版一致）。
+        /// &gt; 0 时先画条带、再紧跟一圈 <see cref="StripFeather(Vector2[],int,float,Color32,float)"/> 过渡带。</param>
+        public void Strip(Vector2[] pts, int count, float halfWidth, Color32 c, float featherPx = 0f)
         {
             if (count < 2) return;
             if (!HasRoom(count * 2, (count - 1) * 6)) return;
             int start = _verts.Count;
             for (int i = 0; i < count; i++)
             {
-                float tx;
-                float ty;
-                if (i == 0)
-                {
-                    tx = pts[1].x - pts[0].x;
-                    ty = pts[1].y - pts[0].y;
-                }
-                else if (i == count - 1)
-                {
-                    tx = pts[i].x - pts[i - 1].x;
-                    ty = pts[i].y - pts[i - 1].y;
-                }
-                else
-                {
-                    tx = pts[i + 1].x - pts[i - 1].x;
-                    ty = pts[i + 1].y - pts[i - 1].y;
-                }
-                float len = Mathf.Sqrt(tx * tx + ty * ty);
-                if (len < 1e-5f)
-                {
-                    tx = 1f;
-                    ty = 0f;
-                    len = 1f;
-                }
-                float nx = -ty / len;
-                float ny = tx / len;
+                float nx;
+                float ny;
+                StripNormal(pts, count, i, out nx, out ny);
                 AddVert(pts[i].x + nx * halfWidth, pts[i].y + ny * halfWidth, c);
                 AddVert(pts[i].x - nx * halfWidth, pts[i].y - ny * halfWidth, c);
             }
@@ -350,47 +384,48 @@ namespace PoseSnake.Presentation
                 AddTri(v, v + 2, v + 3);
                 AddTri(v, v + 3, v + 1);
             }
+            if (featherPx > 0f) FeatherBand(pts, count, null, null, null, halfWidth, c, featherPx);
         }
 
         /// <summary>
         /// 逐点变色的宽条带：蛇身主体用它把四段渐变烘进顶点色（原型是 createLinearGradient，
         /// 这里换成"沿身体参数 t 取色"，视觉上比屏幕空间线性渐变更贴合身体走向）。
         /// </summary>
-        public void StripGrad(Vector2[] pts, int count, float[] halfWidths, Color32[] colors)
+        /// <param name="featherPx">外缘羽化宽度（世界单位，0 = 关闭 = 逐像素与旧版一致）。</param>
+        public void StripGrad(Vector2[] pts, int count, float[] halfWidths, Color32[] colors, float featherPx = 0f)
+        {
+            StripGradCore(pts, count, 1f, halfWidths, colors, featherPx);
+        }
+
+        /// <summary>
+        /// 等宽 + 逐点颜色的条带（**并集墨层**用它：半宽是常量、颜色逐点）。
+        /// 与 <see cref="StripGrad(Vector2[],int,float[],Color32[],float)"/> 逐顶点同构 ——
+        /// 顶点数、三角形数、绕序完全一致，只是半宽不再来自数组。
+        /// 为什么不直接传一个填满常量的 float[]：那要多一份每帧 fill 的缓冲，
+        /// 而这条带子（蛇的描边）是热路径上每个点都要画的。
+        /// </summary>
+        /// <param name="halfWidth">条带半宽（世界单位）。</param>
+        /// <param name="colors">逐点颜色（null / 越界按白）。</param>
+        /// <param name="featherPx">外缘羽化宽度（世界单位，0 = 关闭）。</param>
+        public void StripGrad(Vector2[] pts, int count, float halfWidth, Color32[] colors, float featherPx = 0f)
+        {
+            StripGradCore(pts, count, halfWidth, null, colors, featherPx);
+        }
+
+        /// <summary><see cref="StripGrad(Vector2[],int,float[],Color32[],float)"/> 的唯一实现。</summary>
+        private void StripGradCore(Vector2[] pts, int count, float constHalf, float[] halfWidths,
+            Color32[] colors, float featherPx)
         {
             if (count < 2) return;
             if (!HasRoom(count * 2, (count - 1) * 6)) return;
             int start = _verts.Count;
             for (int i = 0; i < count; i++)
             {
-                float tx;
-                float ty;
-                if (i == 0)
-                {
-                    tx = pts[1].x - pts[0].x;
-                    ty = pts[1].y - pts[0].y;
-                }
-                else if (i == count - 1)
-                {
-                    tx = pts[i].x - pts[i - 1].x;
-                    ty = pts[i].y - pts[i - 1].y;
-                }
-                else
-                {
-                    tx = pts[i + 1].x - pts[i - 1].x;
-                    ty = pts[i + 1].y - pts[i - 1].y;
-                }
-                float len = Mathf.Sqrt(tx * tx + ty * ty);
-                if (len < 1e-5f)
-                {
-                    tx = 1f;
-                    ty = 0f;
-                    len = 1f;
-                }
-                float nx = -ty / len;
-                float ny = tx / len;
-                float hw = halfWidths != null && i < halfWidths.Length ? halfWidths[i] : 1f;
-                Color32 c = colors != null && i < colors.Length ? colors[i] : new Color32(255, 255, 255, 255);
+                float nx;
+                float ny;
+                StripNormal(pts, count, i, out nx, out ny);
+                float hw = halfWidths != null && i < halfWidths.Length ? halfWidths[i] : constHalf;
+                Color32 c = colors != null && i < colors.Length ? colors[i] : White;
                 AddVert(pts[i].x + nx * hw, pts[i].y + ny * hw, c);
                 AddVert(pts[i].x - nx * hw, pts[i].y - ny * hw, c);
             }
@@ -400,6 +435,7 @@ namespace PoseSnake.Presentation
                 AddTri(v, v + 2, v + 3);
                 AddTri(v, v + 3, v + 1);
             }
+            if (featherPx > 0f) FeatherBand(pts, count, halfWidths, colors, null, constHalf, White, featherPx);
         }
 
         /// <summary>
@@ -421,8 +457,9 @@ namespace PoseSnake.Presentation
         /// <param name="ridgeColors">逐点高光脊色（null / 越界按白）。</param>
         /// <param name="ridgeOffset">脊心偏移（相对半宽，典型 0.36）。</param>
         /// <param name="ridgeWidth">脊宽（相对半宽，典型 0.6）。</param>
+        /// <param name="featherPx">外缘羽化宽度（世界单位，0 = 关闭 = 逐像素与旧版一致）。</param>
         public void StripGradRidge(Vector2[] pts, int count, float[] halfWidths, Color32[] colors,
-            Color32[] ridgeColors, float ridgeOffset, float ridgeWidth)
+            Color32[] ridgeColors, float ridgeOffset, float ridgeWidth, float featherPx = 0f)
         {
             if (count < 2) return;
             if (!HasRoom(count * 5, (count - 1) * 24)) return;
@@ -431,32 +468,9 @@ namespace PoseSnake.Presentation
             float half = ridgeWidth * 0.5f;
             for (int i = 0; i < count; i++)
             {
-                float tx;
-                float ty;
-                if (i == 0)
-                {
-                    tx = pts[1].x - pts[0].x;
-                    ty = pts[1].y - pts[0].y;
-                }
-                else if (i == count - 1)
-                {
-                    tx = pts[i].x - pts[i - 1].x;
-                    ty = pts[i].y - pts[i - 1].y;
-                }
-                else
-                {
-                    tx = pts[i + 1].x - pts[i - 1].x;
-                    ty = pts[i + 1].y - pts[i - 1].y;
-                }
-                float len = Mathf.Sqrt(tx * tx + ty * ty);
-                if (len < 1e-5f)
-                {
-                    tx = 1f;
-                    ty = 0f;
-                    len = 1f;
-                }
-                float nx = -ty / len;
-                float ny = tx / len;
+                float nx;
+                float ny;
+                StripNormal(pts, count, i, out nx, out ny);
 
                 float hw = halfWidths != null && i < halfWidths.Length ? halfWidths[i] : 1f;
                 Color32 e = colors != null && i < colors.Length ? colors[i] : new Color32(255, 255, 255, 255);
@@ -485,6 +499,131 @@ namespace PoseSnake.Presentation
                     AddTri(v + k, v + 5 + k, v + 6 + k);
                     AddTri(v + k, v + 6 + k, v + 1 + k);
                 }
+            }
+            if (featherPx > 0f) FeatherBand(pts, count, halfWidths, colors, null, 1f, White, featherPx);
+        }
+
+        // ------------------------------------------------------------------
+        // 条带边缘羽化（人工抗锯齿）—— 通用能力，任意条带都能用
+        // ------------------------------------------------------------------
+
+        /// <summary>null 颜色兜底用的白色（只读，不在热路径上 new）。</summary>
+        private static readonly Color32 White = new Color32(255, 255, 255, 255);
+
+        /// <summary>
+        /// 点列在第 i 点上的单位法线：中心差分切线（pts[i+1] - pts[i-1]，两端取单侧差），
+        /// 退化（长度 &lt; 1e-5）时回落到 +x。
+        /// **Strip / StripGrad / StripGradRidge / StripFeather 共用这一份**：
+        /// 羽化带的内缘顶点与条带外缘顶点因此是同一串浮点数（同一条公式、同一组输入），
+        /// 两片三角形严丝合缝、不会在边缘漏出 1px 缝。
+        /// </summary>
+        private static void StripNormal(Vector2[] pts, int count, int i, out float nx, out float ny)
+        {
+            float tx;
+            float ty;
+            if (i == 0)
+            {
+                tx = pts[1].x - pts[0].x;
+                ty = pts[1].y - pts[0].y;
+            }
+            else if (i == count - 1)
+            {
+                tx = pts[i].x - pts[i - 1].x;
+                ty = pts[i].y - pts[i - 1].y;
+            }
+            else
+            {
+                tx = pts[i + 1].x - pts[i - 1].x;
+                ty = pts[i + 1].y - pts[i - 1].y;
+            }
+            float len = Mathf.Sqrt(tx * tx + ty * ty);
+            if (len < 1e-5f)
+            {
+                tx = 1f;
+                ty = 0f;
+                len = 1f;
+            }
+            nx = -ty / len;
+            ny = tx / len;
+        }
+
+        /// <summary>
+        /// 条带外缘的 1 像素过渡带（人工抗锯齿）—— **通用实现，任意条带都能挂**。
+        /// 为什么需要它（根因，不是补丁）：整张 Mesh 走 ZWrite Off + 无 MSAA 的透明队列
+        /// （ProjectSettings/QualitySettings.asset 里 antiAliasing = 0），斜边只能整像素跳变；
+        /// 近垂直 / 近水平的边（斜率 0.1~0.2）于是每 6~8 像素就是一级 1px 台阶 ——
+        /// 结算页的竖直蛇柱、局内贴近竖直的蛇身段都会读成"一节一节贴起来的"。
+        /// 做法：沿条带两侧外缘各补一圈宽 featherPx 的四边形，内缘用**该点条带的原色与原半宽**（α 满），
+        /// 外缘沿同一法线再推 featherPx 并把 α 归零 —— 等价于 canvas `stroke` 的抗锯齿，
+        /// 让 GPU 的 alpha 混合把一整级整像素台阶摊成连续斜边。
+        /// 等价于 canvas 的细节：内缘顶点与条带外缘顶点是同一串浮点数（共用 <see cref="StripNormal"/>），
+        /// 所以过渡带与条带**逐像素重合**，不会漏缝、也不会把条带边缘再压暗一圈。
+        /// 顶点预算：每段两侧共 2 × 4 个顶点（与条带本身同量级）；超预算时逐片 <see cref="QuadGrad"/>
+        /// 各自走 HasRoom 保护，宁可不画这几片也不会 realloc。
+        /// </summary>
+        /// <param name="halfWidths">逐点半宽（null = 用 halfWidth 常量）。</param>
+        /// <param name="colors">逐点内缘色（null = 用 color 常量）。</param>
+        /// <param name="featherColors">逐点外缘色（null = 内缘色把 α 归零，最常用）；
+        /// 想把边缘淡到别的颜色时才传非 null。</param>
+        /// <param name="featherPx">过渡带宽度（世界单位；1080p 单人档 1 单位 ≈ 1px）。</param>
+        public void StripFeather(Vector2[] pts, int count, float[] halfWidths, Color32[] colors,
+            Color32[] featherColors, float featherPx)
+        {
+            FeatherBand(pts, count, halfWidths, colors, featherColors, 1f, White, featherPx);
+        }
+
+        /// <summary>
+        /// 同上，等宽等色版本（描边 / 光晕这种整层只有一份颜色与半宽的条带用）。
+        /// </summary>
+        /// <param name="halfWidth">条带半宽（= 条带绘制时传的那个值）。</param>
+        /// <param name="color">条带颜色（内缘色；外缘自动是这个颜色 α = 0）。</param>
+        /// <param name="featherPx">过渡带宽度（世界单位；≤ 0 直接不画）。</param>
+        public void StripFeather(Vector2[] pts, int count, float halfWidth, Color32 color, float featherPx)
+        {
+            FeatherBand(pts, count, null, null, null, halfWidth, color, featherPx);
+        }
+
+        /// <summary>
+        /// 过渡带的唯一实现：逐段生成 ± 法线侧两片四边形。
+        /// 内缘 = pts[i] ± n × half，外缘 = pts[i] ± n × (half + featherPx)，采样顺序与
+        /// 结算页当初那一版 rim 带完全一致 —— 顶点顺序、颜色顺序、三角形顺序都不变。
+        /// </summary>
+        private void FeatherBand(Vector2[] pts, int count, float[] halfWidths, Color32[] colors,
+            Color32[] featherColors, float halfWidth, Color32 color, float featherPx)
+        {
+            if (pts == null || count < 2 || !(featherPx > 0f)) return;
+            for (int i = 0; i < count - 1; i++)
+            {
+                float ax;
+                float ay;
+                float bx;
+                float by;
+                StripNormal(pts, count, i, out ax, out ay);
+                StripNormal(pts, count, i + 1, out bx, out by);
+
+                float ha = halfWidths != null && i < halfWidths.Length ? halfWidths[i] : halfWidth;
+                float hb = halfWidths != null && i + 1 < halfWidths.Length ? halfWidths[i + 1] : halfWidth;
+                Color32 ca = colors != null && i < colors.Length ? colors[i] : color;
+                Color32 cb = colors != null && i + 1 < colors.Length ? colors[i + 1] : color;
+                // 外缘色：默认就是内缘色把 α 归零（与结算页当初那段逐像素同源：
+                // 同一个 PresColor.WithAlpha(c, 0f) → 同一个 Color32 舍入）。
+                Color32 fa = PresColor.WithAlpha(ca, 0f);
+                Color32 fb = PresColor.WithAlpha(cb, 0f);
+                if (featherColors != null && i < featherColors.Length) fa = featherColors[i];
+                if (featherColors != null && i + 1 < featherColors.Length) fb = featherColors[i + 1];
+
+                // + 法线侧：内缘（满色）→ 外缘（α 0）
+                QuadGrad(new Vector2(pts[i].x + ax * ha, pts[i].y + ay * ha),
+                         new Vector2(pts[i + 1].x + bx * hb, pts[i + 1].y + by * hb),
+                         new Vector2(pts[i + 1].x + bx * (hb + featherPx), pts[i + 1].y + by * (hb + featherPx)),
+                         new Vector2(pts[i].x + ax * (ha + featherPx), pts[i].y + ay * (ha + featherPx)),
+                         ca, cb, fb, fa);
+                // - 法线侧
+                QuadGrad(new Vector2(pts[i].x - ax * ha, pts[i].y - ay * ha),
+                         new Vector2(pts[i + 1].x - bx * hb, pts[i + 1].y - by * hb),
+                         new Vector2(pts[i + 1].x - bx * (hb + featherPx), pts[i + 1].y - by * (hb + featherPx)),
+                         new Vector2(pts[i].x - ax * (ha + featherPx), pts[i].y - ay * (ha + featherPx)),
+                         ca, cb, fb, fa);
             }
         }
 

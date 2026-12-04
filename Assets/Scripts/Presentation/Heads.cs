@@ -144,6 +144,16 @@ namespace PoseSnake.Presentation
         // 入口
         // ------------------------------------------------------------------
 
+        // Last-resort, atomic all-mesh face. Never mix a sprite base (queue 3001+) with mesh pupils (3000).
+        internal static void DrawProcedural(ArtPainter art, Params prm, string styleKey)
+        {
+            if (art.Painter == null) return;
+            Frame f = new Frame(prm.Center, prm.HeadingRad);
+            BaseProcedural(art.Painter, prm, f, styleKey);
+            EyesProcedural(art.Painter, prm, f, styleKey, LookLocal(prm, f));
+            MouthProcedural(art.Painter, prm, f, styleKey);
+        }
+
         /// <summary>画一整颗头：三层按 <see cref="DrawOrder"/> 叠加，最后画状态叠加层。</summary>
         public static void Draw(ArtPainter art, Params prm, string styleKey)
         {
@@ -323,6 +333,158 @@ namespace PoseSnake.Presentation
         }
 
         // ------------------------------------------------------------------
+        // 头缘羽化（人工抗锯齿）—— 程序化头的边缘唯一缺的那一层
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 头缘过渡带宽度（世界单位）。1080p 单人档 1 世界单位 ≈ 0.978 px（视口短边 900 世界单位、
+        /// 战场带 1080−200 = 880 px），所以 1.1 ≈ **1.08 px**：正好补上 GPU 没有 MSAA 时缺的那一个
+        /// 过渡像素（与 <see cref="PresConst.Snake.EdgeFeatherPx"/> 的 1px 口径同源）。
+        /// 过渡带以轮廓线为中心（内缘 r−0.55 / 外缘 r+0.55），50% 覆盖线仍落在 r 上
+        /// ⇒ **头的视觉半径不变**，与判定半径（GameConfig.SnakeHeadRadius）继续对齐。
+        /// </summary>
+        private const float EdgeFeather = 1.1f;
+
+        /// <summary>
+        /// 过渡带的半宽 = 羽化环内缘相对轮廓线的内缩量。**实心填充必须按这个值缩进**
+        /// （画到 r−EdgeHalf），否则不透明的头底会盖住羽化环的内半边，
+        /// 只剩 0.54px 露在外面 ⇒ 约一半的方向仍然找不到过渡像素，等于没修。
+        /// </summary>
+        private const float EdgeHalf = EdgeFeather * 0.5f;
+
+        /// <summary>
+        /// 圆头轮廓段数。18 段在 48px 直径的头上有 0.37px 的多边形棱角（肉眼是"多边形边"），
+        /// 32 段降到 0.12px —— 与羽化带叠加后，头缘的几何误差已经在亚像素以下。
+        /// </summary>
+        private const int EdgeSegments = 32;
+
+        /// <summary>
+        /// 给**椭圆轮廓**补一圈 α 1→0 的过渡带（羽化环）。圆心 / 半轴 / 旋转与 <see cref="MeshPainter.Ellipse"/>
+        /// 完全同源（同一个参数化公式），所以过渡带的内缘与圆盘外缘逐像素重合，不会漏缝。
+        /// 为什么需要它（根因，不是补丁）：整张 Mesh 走 ZWrite Off + 透明队列，
+        /// ProjectSettings 里 antiAliasing = 0 ⇒ 斜边只能整像素跳变；头是场上最亮的圆，
+        /// 48px 直径上一圈 1px 台阶就是用户说的"边缘锯齿"。
+        /// 顶点预算：每段 1 个 QuadGrad（4 顶点 / 2 三角形），32 段 = 128 顶点 —— 不新增 Mesh、不新增 draw call。
+        /// </summary>
+        private static void RimFeather(MeshPainter p, Vector2 center, float rx, float ry, float rotRad, int segments, Color rim)
+        {
+            if (segments < 3) segments = 3;
+            float half = EdgeHalf;
+            float cos = Mathf.Cos(rotRad);
+            float sin = Mathf.Sin(rotRad);
+            Color32 inner = rim;
+            Color32 clear = PresColor.WithAlpha(rim, 0f);
+            float step = Mathf.PI * 2f / segments;
+            for (int i = 0; i < segments; i++)
+            {
+                float a0 = step * i;
+                float a1 = step * (i + 1);
+                p.QuadGrad(EllipsePoint(center, rx - half, ry - half, cos, sin, a0),
+                           EllipsePoint(center, rx - half, ry - half, cos, sin, a1),
+                           EllipsePoint(center, rx + half, ry + half, cos, sin, a1),
+                           EllipsePoint(center, rx + half, ry + half, cos, sin, a0),
+                           inner, inner, clear, clear);
+            }
+        }
+
+        /// <summary>
+        /// 给**多边形轮廓**补同一圈羽化带（方头 / 六边形 / 方块头用）。外缘沿"从形状中心出发的径向"
+        /// 外推 —— 凸多边形上等价于向外膨胀半个过渡带宽，顶点处相邻两片共用同一批顶点，不会开缝。
+        /// </summary>
+        private static void PolyRimFeather(MeshPainter p, Vector2[] pts, int count, Vector2 center, Color rim)
+        {
+            if (pts == null || count < 3) return;
+            float half = EdgeHalf;
+            Color32 inner = rim;
+            Color32 clear = PresColor.WithAlpha(rim, 0f);
+            for (int i = 0; i < count; i++)
+            {
+                int j = (i + 1) % count;
+                p.QuadGrad(OffsetFrom(pts[i], center, -half), OffsetFrom(pts[j], center, -half),
+                           OffsetFrom(pts[j], center, half), OffsetFrom(pts[i], center, half),
+                           inner, inner, clear, clear);
+            }
+        }
+
+        /// <summary>多边形羽化用的临时内缩点列（block 8 点 / lowpoly 6 点足够；静态复用，不每帧分配）。</summary>
+        private static readonly Vector2[] InsetPts = new Vector2[16];
+
+        /// <summary>
+        /// 按 −inset 内缩多边形后填充。为什么要内缩：羽化环的内半边一旦被不透明填充盖住，
+        /// 露在外面的过渡带就只剩 0.54px，约一半方向仍然没有过渡像素（实测 blend 覆盖率 0.57 → 1.0）。
+        /// </summary>
+        private static void FillPolygonInset(MeshPainter p, Vector2[] pts, int count, Vector2 center,
+            float inset, Color color)
+        {
+            if (pts == null || count < 3 || count > InsetPts.Length) return;
+            for (int i = 0; i < count; i++) InsetPts[i] = OffsetFrom(pts[i], center, -inset);
+            p.Polygon(InsetPts, count, color);
+        }
+
+        /// <summary>椭圆参数点（与 <see cref="MeshPainter.Ellipse"/> 内联公式逐字一致）。</summary>
+        private static Vector2 EllipsePoint(Vector2 c, float rx, float ry, float cos, float sin, float a)
+        {
+            float lx = Mathf.Cos(a) * rx;
+            float ly = Mathf.Sin(a) * ry;
+            return new Vector2(c.x + lx * cos - ly * sin, c.y + lx * sin + ly * cos);
+        }
+
+        /// <summary>把点沿"形状中心 → 点"的方向推 dist（负 = 往内收）。</summary>
+        private static Vector2 OffsetFrom(Vector2 pt, Vector2 center, float dist)
+        {
+            float dx = pt.x - center.x;
+            float dy = pt.y - center.y;
+            float len = Mathf.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-4f) return pt;
+            float k = dist / len;
+            return new Vector2(pt.x + dx * k, pt.y + dy * k);
+        }
+
+        // WebSixHeads passes an empty style for the catalog's classic ("default") head only.
+        // Keep this ink and the interior bands out of the six styled render/fallback paths.
+        private static readonly Color ClassicInk = PresPalette.FaceInk;
+
+        private static void ClassicRimBand(MeshPainter p, Vector2 center, float rx, float ry, float rot,
+            int segments, float innerInset, float outerInset, Color32 inner, Color32 outer)
+        {
+            // Share the two vertex rings. Their angles match the existing fill and outer contour exactly.
+            if (!p.HasRoom(segments * 2, segments * 6)) return;
+            int first = p.VertexCount;
+            float cos = Mathf.Cos(rot);
+            float sin = Mathf.Sin(rot);
+            float step = Mathf.PI * 2f / segments;
+            for (int i = 0; i < segments; i++)
+            {
+                float angle = step * i;
+                Vector2 a = EllipsePoint(center, rx - innerInset, ry - innerInset, cos, sin, angle);
+                Vector2 b = EllipsePoint(center, rx - outerInset, ry - outerInset, cos, sin, angle);
+                p.AddVert(a.x, a.y, inner);
+                p.AddVert(b.x, b.y, outer);
+            }
+            for (int i = 0; i < segments; i++)
+            {
+                int a = first + i * 2;
+                int b = first + ((i + 1) % segments) * 2;
+                p.AddTri(a, b, b + 1);
+                p.AddTri(a, b + 1, a + 1);
+            }
+        }
+
+        private static void ClassicEyeWhite(MeshPainter p, Vector2 center, float eyeR, float rot)
+        {
+            const int segments = 12; // Preserve the original eye white perimeter, rotation and centre.
+            float rx = eyeR * 0.95f;
+            float width = Mathf.Min(1.45f, rx * 0.23f);
+            Color32 white = PresPalette.EyeWhite;
+            Color32 ink = ClassicInk;
+            p.Ellipse(center, rx - width, eyeR - width, rot, segments, white);
+            ClassicRimBand(p, center, rx, eyeR, rot, segments, width, width * 0.65f, white, ink);
+            ClassicRimBand(p, center, rx, eyeR, rot, segments, width * 0.65f, width * 0.34f, ink, ink);
+            ClassicRimBand(p, center, rx, eyeR, rot, segments, width * 0.34f, 0f, ink,
+                PresColor.WithAlpha(ClassicInk, 0f));
+        }
+
+        // ------------------------------------------------------------------
         // 层 1：Base（头底）
         // ------------------------------------------------------------------
 
@@ -333,10 +495,21 @@ namespace PoseSnake.Presentation
 
             if (string.IsNullOrEmpty(styleKey))
             {
-                // 玩家：圆头 + 顶部高光（两圈径向渐变）
-                p.DiscGrad(f.P(r * 0.06f, 0f), new Vector2(0f, 0f), r, 18, prm.BaseColor, PresColor.Darken(prm.BaseColor, 0.12f));
+                Color rim = PresColor.Darken(prm.BaseColor, 0.12f);
+                Vector2 head = f.P(r * 0.06f, 0f);
+                p.DiscGrad(head, Vector2.zero, r - EdgeHalf, EdgeSegments, prm.BaseColor, rim);
+                RimFeather(p, head, r, r, 0f, EdgeSegments, ClassicInk);
                 Color32 hi = PresColor.WithAlpha(Color.white, 0.42f);
-                p.DiscGrad(f.P(-r * 0.1f, 0f), new Vector2(0f, 0f), r * 0.8f, 14, hi, PresColor.WithAlpha(Color.white, 0f));
+                p.DiscGrad(f.P(-r * 0.1f, 0f), Vector2.zero, r * 0.8f, 14, hi, PresColor.WithAlpha(Color.white, 0f));
+
+                // Keep the original r +/- EdgeHalf coverage and the same 50% silhouette.
+                // Only the colour changes on the old outer feather; new ink is strictly inside it.
+                float width = Mathf.Min(2.65f, Mathf.Max(1.65f, r * 0.12f));
+                float solidStart = EdgeHalf + (width - EdgeHalf) * 0.55f;
+                Color32 ink = ClassicInk;
+                ClassicRimBand(p, head, r, r, 0f, EdgeSegments, width, solidStart,
+                    PresColor.WithAlpha(ClassicInk, 0f), ink);
+                ClassicRimBand(p, head, r, r, 0f, EdgeSegments, solidStart, EdgeHalf, ink, ink);
                 return;
             }
 
@@ -356,7 +529,8 @@ namespace PoseSnake.Presentation
                     pts[5] = f.P(-k, -cut);
                     pts[6] = f.P(-cut, -k);
                     pts[7] = f.P(cut, -k);
-                    p.Polygon(pts, pts.Length, prm.BaseColor);
+                    FillPolygonInset(p, pts, pts.Length, prm.Center, EdgeHalf, prm.BaseColor);
+                    PolyRimFeather(p, pts, pts.Length, prm.Center, prm.BaseColor);
                     break;
                 }
                 case "lowpoly":
@@ -368,12 +542,17 @@ namespace PoseSnake.Presentation
                         float a = i * Mathf.PI * 2f / 6f;
                         pts[i] = f.P(Mathf.Cos(a) * r * 1.02f, Mathf.Sin(a) * r * 0.98f);
                     }
-                    p.Polygon(pts, pts.Length, prm.BaseColor);
+                    FillPolygonInset(p, pts, pts.Length, prm.Center, EdgeHalf, prm.BaseColor);
+                    // 棱角造型的"硬"由边数决定，不由锯齿决定：羽化只补 1px 过渡，不圆角
+                    PolyRimFeather(p, pts, pts.Length, prm.Center, prm.BaseColor);
                     break;
                 }
                 case "pixel":
                 {
-                    // 像素：方块头（不旋转的硬边），刻意与其它圆润造型相反
+                    // 像素：方块头（不旋转的硬边），刻意与其它圆润造型相反。
+                    // 这里**不加羽化**：头是"基色块 + 顶部亮条"两层色块，单色羽化环会在顶边留下一条
+                    // 1px 的深色描边（亮条与基色的接缝），得不偿失；方头的边是轴对齐的，
+                    // 也不会出现斜边台阶。玩家 / 皮肤 / 其余圆头造型都不走这条分支。
                     Vector2 c = prm.Center;
                     float h = r * 1.05f;
                     p.Rect(c.x - h, c.y - h, c.x + h, c.y + h, prm.BaseColor);
@@ -383,7 +562,9 @@ namespace PoseSnake.Presentation
                 case "glitch":
                 {
                     // 故障：圆头 + 两条横向错位切片（错位是它的识别点）
-                    p.Disc(f.P(r * 0.05f, 0f), r, 16, prm.BaseColor);
+                    Vector2 gh = f.P(r * 0.05f, 0f);
+                    p.Disc(gh, r - EdgeHalf, EdgeSegments, prm.BaseColor);
+                    RimFeather(p, gh, r, r, 0f, EdgeSegments, prm.BaseColor);
                     Color32 slice = PresColor.WithAlpha(PresColor.Lighten(prm.BaseColor, 0.32f), 0.85f);
                     Vector2 basePt = f.P(r * 0.1f, 0f);
                     p.Rect(basePt.x - r, basePt.y + r * 0.28f, basePt.x + r * 1.15f, basePt.y + r * 0.46f, slice);
@@ -394,15 +575,20 @@ namespace PoseSnake.Presentation
                 case "neon":
                 {
                     // 霓虹：暗底盘 + 一圈亮环（唯一有"发光描边"的头）
-                    p.Disc(f.P(r * 0.05f, 0f), r, 18, PresColor.Darken(prm.BaseColor, 0.32f));
-                    p.Ring(prm.Center, r * 0.98f, Mathf.Max(1.6f, r * 0.16f), 20,
+                    Color rim = PresColor.Darken(prm.BaseColor, 0.32f);
+                    Vector2 nh = f.P(r * 0.05f, 0f);
+                    p.Disc(nh, r - EdgeHalf, EdgeSegments, rim);
+                    RimFeather(p, nh, r, r, 0f, EdgeSegments, rim);
+                    p.Ring(prm.Center, r * 0.98f, Mathf.Max(1.6f, r * 0.16f), EdgeSegments,
                         PresColor.WithAlpha(PresColor.Lighten(prm.BaseColor, 0.45f), 0.95f));
                     break;
                 }
                 default:
                 {
                     // googly / bucktooth / moustache / shocked：圆头（差别全在五官）
-                    p.Disc(f.P(r * 0.06f, 0f), r, 18, prm.BaseColor);
+                    Vector2 ch = f.P(r * 0.06f, 0f);
+                    p.Disc(ch, r - EdgeHalf, EdgeSegments, prm.BaseColor);
+                    RimFeather(p, ch, r, r, 0f, EdgeSegments, prm.BaseColor);
                     Color32 hi = PresColor.WithAlpha(Color.white, 0.3f);
                     p.DiscGrad(f.P(-r * 0.12f, 0f), Vector2.zero, r * 0.75f, 12, hi, PresColor.WithAlpha(Color.white, 0f));
                     break;
@@ -432,7 +618,7 @@ namespace PoseSnake.Presentation
                 for (int s = -1; s <= 1; s += 2)
                 {
                     Vector2 c = f.P(eyeFwd, s * eyeSide);
-                    p.Ellipse(c, eyeR * 0.95f, eyeR, -prm.HeadingRad, 12, PresPalette.EyeWhite);
+                    ClassicEyeWhite(p, c, eyeR, -prm.HeadingRad);
                     Vector2 pupil = f.P(eyeFwd + look.x * eyeR * 0.34f, s * eyeSide + look.y * eyeR * 0.31f);
                     p.Ellipse(pupil, eyeR * 0.55f, eyeR * 0.62f, -prm.HeadingRad, 10, PresPalette.Pupil);
                     Vector2 spark = f.P(eyeFwd + look.x * eyeR * 0.34f + eyeR * 0.16f,

@@ -10,7 +10,7 @@ namespace PoseSnake.Presentation
     /// 玩法职责：把「NPC 蛇头」「食物 / 金果 / 道具图标」的绘制与"素材从哪来"解耦 ——
     /// 现在没有任何实现（全程序化），将来把原版绘制代码离线烘焙成 PNG 图集后，
     /// 只需注入一个 <see cref="IArenaArtSource"/>，表现层立刻改用图集，程序化绘制自动退居回退分支。
-    /// 不参与可替换的三样（见 docs/PRESENTATION_NOTES.md「素材可替换性」）：
+    /// 不参与可替换的三样（见 docs/art-bible/PRESENTATION_NOTES.md「素材可替换性」）：
     /// 蛇身（任意长度连续路径 + 四段渐变）、冲击波（恒定线宽扩张环）、飘字（真文字）。
     /// </summary>
     public struct ArenaArtPart
@@ -68,7 +68,7 @@ namespace PoseSnake.Presentation
 
         /// <summary>
         /// 素材 key 命名规则（烘焙图集按这个 key 出图即可自动接管）。
-        /// 头部固定四层 —— base / eyes / mouth / neck，每层独立取素材、独立回退（见 docs/PRESENTATION_NOTES.md §6）。
+        /// 头部固定四层 —— base / eyes / mouth / neck，每层独立取素材、独立回退（见 docs/art-bible/PRESENTATION_NOTES.md §6）。
         /// </summary>
         public static class Keys
         {
@@ -140,13 +140,15 @@ namespace PoseSnake.Presentation
             /// <summary>金果皇冠（与 orb 同画布尺寸，皇冠画在应在的位置）。</summary>
             public const string FoodCrown = "food/crown";
 
-            /// <summary>道具底盘 / 描边（两种道具共用）。</summary>
-            public const string PowerupPlate = "powerup/plate";
+            /// <summary>世界与 LIVE HUD 共同采样的道具图集（Baked/powerup_atlas）。</summary>
+            public const string PowerupAtlas = "powerup/atlas";
 
-            /// <summary>道具图标：boost = 闪电 / magnet = 马蹄。</summary>
+            /// <summary>原有两张单图的资源 key；六技能单图是离线源稿，运行时只用图集。</summary>
             public static string Powerup(PowerupType type)
             {
-                return type == PowerupType.Boost ? "powerup/boost" : "powerup/magnet";
+                if (type == PowerupType.Boost) return "powerup/boost";
+                if (type == PowerupType.Magnet) return "powerup/magnet";
+                return null;
             }
 
             /// <summary>背景点阵图块（90×90 世界单位，圆点在正中）。</summary>
@@ -203,15 +205,115 @@ namespace PoseSnake.Presentation
     }
 
     /// <summary>
+    /// 道具图标图集（`Assets/Resources/Baked/powerup_atlas.png` 的运行时门面）。
+    ///
+    /// **为什么图标要进图集**（层序问题的根因，别改回精灵层）：盘是程序化的、画在世界 Mesh 里，
+    /// 而图标原来走 <see cref="ArtSpriteLayer"/>（独立 MeshRenderer，renderQueue 3001+）。
+    /// 主网格（3000）里"谁盖谁"由三角形提交顺序决定，跨 MeshRenderer 只能整体在上或整体在下 ——
+    /// 于是同一个道具的两半被拆到了两个层：**蛇头（也是 3001+ 的精灵）盖住盘、却被图标盖住**。
+    /// 现在图标和盘都提交进同一张网格，层次由 `ArenaRenderer.DrawWorld` 的提交顺序一次决定。
+    ///
+    /// 图集布局见 tools/flat-powerups/bake_atlas.py：底行加速、磁铁、护盾、轻身，顶行锐角、贪食、毒刺、排斥。
+    /// 每格 240²，可见最长边 210px（与原 LIVE 224/256 的比例一致），左下角白块供无贴图图元使用。
+    /// </summary>
+    public static class PowerupIcons
+    {
+        public const int AtlasWidth = 1024;
+        public const int AtlasHeight = 512;
+        public const int WhiteBlock = 8;
+        private const int CellSize = 240;
+        private const int CellStride = 256;
+        private const int CellColumns = 4;
+        public const float VisibleFraction = 210f / CellSize;
+        public const int SkillCount = 6;
+
+        /// <summary>纯白块中心（主网格里无贴图顶点统一采样）。</summary>
+        public static readonly Vector2 WhiteUv =
+            new Vector2(WhiteBlock * 0.5f / AtlasWidth, WhiteBlock * 0.5f / AtlasHeight);
+
+        public static int SkillIndex(PowerupType type)
+        {
+            return (int)type - (int)PowerupType.Shield;
+        }
+
+        public static PowerupType SkillAt(int index)
+        {
+            return (PowerupType)((int)PowerupType.Shield + index);
+        }
+
+        public static string SkillName(PowerupType type)
+        {
+            switch (type)
+            {
+                case PowerupType.Shield: return "护盾";
+                case PowerupType.LightBody: return "轻身";
+                case PowerupType.SharpTurn: return "锐角";
+                case PowerupType.Gluttony: return "贪食";
+                case PowerupType.PoisonSpike: return "毒刺";
+                case PowerupType.Repulsion: return "排斥";
+                default: return string.Empty;
+            }
+        }
+
+        private static bool _tried;
+        private static Texture2D _texture;
+
+        /// <summary>图集是否已装好（没装好时道具图标退化成类型色圆点，仍然与盘同层）。</summary>
+        public static bool Installed { get { return _texture != null; } }
+
+        /// <summary>图集贴图（没装好时 null）。</summary>
+        public static Texture2D Texture { get { return _texture; } }
+
+        /// <summary>
+        /// 向素材来源要图集（只在 ArenaPresenter.Build 里调一次）。取不到 / 尺寸与布局不符都返回 false ——
+        /// 尺寸校验是防"图集被重新导入成 POT 缩放后的尺寸"这类静默错位：宁可用类型色圆点，也不画错位的图标。
+        /// </summary>
+        public static bool Install()
+        {
+            if (_texture != null) return true;
+            if (_tried) return false;
+            _tried = true;
+
+            ArenaArtPart part;
+            if (!ArenaArt.TryGet(ArenaArt.Keys.PowerupAtlas, out part)) return false;
+            if (part.Texture == null) return false;
+            if (part.Texture.width != AtlasWidth || part.Texture.height != AtlasHeight) return false;
+
+            // 采样口径显式钉死：与旧精灵层（图标各自的 PNG：双线性、Clamp、无 mip）一致。
+            // 不依赖 .meta 的导入设置，重导一次也不会悄悄变成 Repeat / Point。
+            part.Texture.filterMode = FilterMode.Bilinear;
+            part.Texture.wrapMode = TextureWrapMode.Clamp;
+
+            _texture = part.Texture;
+            return true;
+        }
+
+        /// <summary>取某个道具类型的图标 uv 矩形（未安装时返回 false，调用方必须回退程序化圆点）。</summary>
+        public static bool TryGet(PowerupType type, out Rect uv)
+        {
+            // PowerupType = 0..7 in the same order as the atlas (bottom row first in UV space).
+            int index = (int)type;
+            if (_texture != null && index >= 0 && index < CellColumns * 2)
+            {
+                int x = 8 + index % CellColumns * CellStride;
+                int y = 12 + index / CellColumns * CellStride;
+                uv = new Rect(x / (float)AtlasWidth, y / (float)AtlasHeight,
+                    CellSize / (float)AtlasWidth, CellSize / (float)AtlasHeight);
+                return true;
+            }
+            uv = default(Rect);
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 素材四边形层：把 <see cref="ArenaArtPart"/> 画成带 UV 的四边形。
     /// 玩法职责：**只有注入素材之后才会被创建**（ArenaPresenter 里先问 ArenaArt.HasSource）；
     /// 与程序化网格分开的原因是材质不同（素材必须带贴图），而程序化那条路刻意保持"无贴图 + 单材质"。
     /// 每张贴图一个 bucket（各自一份 Mesh + 一个 renderQueue），bucket 懒创建，数量上限 24。
-    /// 上限怎么算出来的（`Resources/Baked/` 里真正会被画的贴图一共 21 张）：
-    ///   背景点阵 1 + 食物 orb 1 / 皇冠 1 / 5 张脸 + 道具底盘 1 / 2 个图标 = 11 张非皮肤贴图，
-    ///   再加 10 张角色皮肤头像 = 21。配 20 会差一个槽位：绘制顺序是 背景 → 食物 → 蛇（皮肤）→ 道具，
-    ///   槽满时最后请求的正是某个道具图标，而 `DrawOnePowerup` 在底盘画成功后不检查图标的返回值
-    ///   → 真机会出现"有盘没符号"。所以留到 24（空槽是懒创建的，零成本）。
+    /// **这一层整体盖在主网格（renderQueue 3000）之上**，所以只有"本来就该盖住一切"的东西能进来：
+    /// 现在只剩角色皮肤头像（最多 11 张，见 SkinCatalog）；食物 / 道具盘 / 道具图标都已回到主网格
+    /// （道具图标走 <see cref="PowerupIcons"/> 图集，理由见那个类的注释）。
     /// 槽满时 Push 返回 false，调用方逐件回落程序化（绝不出现"以为画了却没画"）。
     /// </summary>
     public sealed class ArtSpriteLayer
@@ -222,6 +324,7 @@ namespace PoseSnake.Presentation
         private sealed class Bucket
         {
             public Texture2D Texture;
+            public bool Additive;
             public Mesh Mesh;
             public MeshRenderer Renderer;
             public Material Material;
@@ -280,6 +383,21 @@ namespace PoseSnake.Presentation
             }
         }
 
+        /// <summary>
+        /// 整层显示 / 隐藏（只切 MeshRenderer.enabled，不动 Mesh 数据）。
+        /// 用途见 <see cref="ArenaPresenter.SuspendOtherPresenters"/>：这一层（renderQueue 3001+）盖在
+        /// 主网格之上，相机全关时若还留在场景里，别人的相机就会把上一局的蛇头一起画到自己的画面上。
+        /// </summary>
+        public void SetRenderersEnabled(bool on)
+        {
+            for (int i = 0; i < _buckets.Length; i++)
+            {
+                Bucket b = _buckets[i];
+                if (b == null || b.Renderer == null) continue;
+                if (b.Renderer.enabled != on) b.Renderer.enabled = on;
+            }
+        }
+
         /// <summary>开始新的一帧。</summary>
         public void Begin()
         {
@@ -313,6 +431,51 @@ namespace PoseSnake.Presentation
             Bucket b = GetBucket(part.Texture);
             if (b == null) return false;   // 槽位满：明确失败，让调用方回退
 
+            return PushTo(b, part, center, rotationRad, scale, tint);
+        }
+
+        // Reserve both blend modes before the first neon vertex. A full bucket table must leave no half-head.
+        public bool PrepareWebMotion(Texture2D atlas, Material additiveTemplate)
+        {
+            if (atlas == null || additiveTemplate == null || additiveTemplate.shader == null || !additiveTemplate.shader.isSupported) return false;
+            Bucket normal = null, add = null;
+            int slots = 0;
+            for (int i = 0; i < _buckets.Length; i++)
+            {
+                Bucket b = _buckets[i];
+                if (b == null) { slots++; continue; }
+                if (!ReferenceEquals(b.Texture, atlas)) continue;
+                if (b.Additive) add = b; else normal = b;
+            }
+            if (slots < (normal == null ? 1 : 0) + (add == null ? 1 : 0)) return false;
+            if (normal == null) normal = GetBucket(atlas);
+            if (add == null)
+            {
+                for (int i = 0; i < _buckets.Length; i++) if (_buckets[i] == null)
+                {
+                    add = _buckets[i] = CreateBucket(atlas, i, additiveTemplate);
+                    // Queue slots are spaced by two, even if the regular bucket was used by glitch first.
+                    add.Material.renderQueue = normal.Material.renderQueue + 1;
+                    break;
+                }
+            }
+            return add != null;
+        }
+
+        public bool PushWebAdditive(ArenaArtPart part, Vector2 center, float rotationRad, float scale, Color tint)
+        {
+            if (!part.Valid || part.Texture == null) return false;
+            for (int i = 0; i < _buckets.Length; i++)
+            {
+                Bucket b = _buckets[i];
+                if (b != null && b.Additive && ReferenceEquals(b.Texture, part.Texture))
+                    return PushTo(b, part, center, rotationRad, new Vector2(scale, scale), tint);
+            }
+            return false;
+        }
+
+        private static bool PushTo(Bucket b, ArenaArtPart part, Vector2 center, float rotationRad, Vector2 scale, Color tint)
+        {
             float w = part.Size.x <= 0f ? 32f : part.Size.x;
             float h = part.Size.y <= 0f ? 32f : part.Size.y;
             w *= scale.x;
@@ -388,7 +551,7 @@ namespace PoseSnake.Presentation
         {
             for (int i = 0; i < _buckets.Length; i++)
             {
-                if (_buckets[i] != null && ReferenceEquals(_buckets[i].Texture, tex)) return _buckets[i];
+                if (_buckets[i] != null && !_buckets[i].Additive && ReferenceEquals(_buckets[i].Texture, tex)) return _buckets[i];
             }
             for (int i = 0; i < _buckets.Length; i++)
             {
@@ -400,9 +563,10 @@ namespace PoseSnake.Presentation
             }
             // 槽位已满（MaxBuckets 张不同贴图）：后面的素材不画，让调用方回落程序化
             // （要彻底解决就把所有素材合并进一张图集，见 PRESENTATION_NOTES §6）。
-            return null;        }
+            return null;
+        }
 
-        private Bucket CreateBucket(Texture2D tex, int index)
+        private Bucket CreateBucket(Texture2D tex, int index, Material additive = null)
         {
             Bucket b = new Bucket();
             b.Texture = tex;
@@ -423,8 +587,11 @@ namespace PoseSnake.Presentation
             b.Renderer.receiveShadows = false;
             b.Renderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
             b.Renderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-            b.Material = ArenaCanvas.NewSpriteMaterial(tex, "ArenaSpriteMaterial_" + index);
-            b.Material.renderQueue = QueueBase + index;
+            b.Additive = additive != null;
+            b.Material = b.Additive ? new Material(additive) : ArenaCanvas.NewSpriteMaterial(tex, "ArenaSpriteMaterial_" + index);
+            b.Material.mainTexture = tex;
+            b.Material.hideFlags = HideFlags.DontSave;
+            b.Material.renderQueue = QueueBase + index * 2;
             b.Renderer.sharedMaterial = b.Material;
             return b;
         }

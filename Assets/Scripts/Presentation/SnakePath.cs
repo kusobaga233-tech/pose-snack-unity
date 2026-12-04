@@ -142,6 +142,11 @@ namespace PoseSnake.Presentation
         /// <summary>缓存键（角色皮肤 id，null = 无皮肤）。与 <see cref="Key"/> 一起判定是否重建。</summary>
         public string SkinKey;
 
+        // Non-negative only for the six assigned web NPC styles; included in the per-snake cache key.
+        public string HeadStyle;
+        public PoseSnake.Core.DemonShopProduct Cosmetic;
+        public int WebPaletteIndex;
+
         /// <summary>主色（光晕 / 眼睛 / 名字标签用）。</summary>
         public Color Main;
 
@@ -165,6 +170,7 @@ namespace PoseSnake.Presentation
         {
             SnakeSkin s = default(SnakeSkin);
             s.IsPlayer = isPlayer;
+            s.WebPaletteIndex = -1;
             s.Main = main;
             s.ColorIndex = isPlayer ? -1 : PresColor.AiColorIndex(hex);
             if (isPlayer || forcePlayerRamp)

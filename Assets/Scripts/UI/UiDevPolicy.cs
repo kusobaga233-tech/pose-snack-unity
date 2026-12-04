@@ -40,5 +40,23 @@ namespace PoseSnake.UI
 #endif
             }
         }
+
+        /// <summary>
+        /// 菜单页的「测试功能」按钮 ×8 是否建出来（用户口径：**仅开发版显示**）。
+        /// 口径 = `#if UNITY_EDITOR || DEVELOPMENT_BUILD`：编辑器与 Development Build 都建，
+        /// 正式包（非 development）里整块不建、导航图里也是 Optional 节点，遥控器走不到、也看不见。
+        /// 与 <see cref="KeyboardFallbackAllowed"/> 是两件事：那个管"键盘能不能开局"，这个管"开发入口显不显示"。
+        /// </summary>
+        public static bool TestButtons
+        {
+            get
+            {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                return true;
+#else
+                return false;
+#endif
+            }
+        }
     }
 }

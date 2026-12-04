@@ -1,4 +1,3 @@
-using System;
 using PoseSnake.Config;
 
 namespace PoseSnake.Core
@@ -6,14 +5,12 @@ namespace PoseSnake.Core
     /// <summary>
     /// 单局时钟：120 秒倒计时，走真实时间（realDt），最后 10 秒只提醒一次，到点报告 Expired 由世界层立刻冻结结算。
     /// 玩法职责：把"2 分钟一局"这个对玩家的承诺从物理时间里独立出来 —— 暂停不调用它就自然冻结，击杀顿帧也拉不长它。
+    /// **限时是唯一形态**：练习 / 无尽档已彻底删除（2026-11-25），本类只有倒计时一条路，没有"不扣时 / 不结算"的分支。
     /// </summary>
     public sealed class RoundClock
     {
-        /// <summary>限时排位档的 mode 值（必须与 GameConfig.Round.Mode 的 timed 值一致）。</summary>
-        public const string TimedMode = "timed";
-
         /// <summary>本帧发生的事件（可同时有多个，用位判断）。</summary>
-        [Flags]
+        [System.Flags]
         public enum Signal
         {
             /// <summary>什么都没发生。</summary>
@@ -26,11 +23,8 @@ namespace PoseSnake.Core
             Expired = 2
         }
 
-        private readonly bool _timed;
-
         public RoundClock()
         {
-            _timed = string.Equals(GameConfig.Round.Mode, TimedMode, StringComparison.Ordinal);
             Reset();
         }
 
@@ -55,12 +49,6 @@ namespace PoseSnake.Core
         /// <summary>最后 10 秒的提示是否已经发过（每局只发一次）。</summary>
         public bool LastCallIssued { get; private set; }
 
-        /// <summary>是否限时档（Round.Mode = 'timed'）；无尽练习档只累加 ElapsedSec，不结算、不提醒。</summary>
-        public bool Timed
-        {
-            get { return _timed; }
-        }
-
         /// <summary>回到满时间（重开一局）。</summary>
         public void Reset()
         {
@@ -77,8 +65,6 @@ namespace PoseSnake.Core
         {
             if (realDt < 0f) realDt = 0f;
             ElapsedSec += realDt;
-
-            if (!_timed) return Signal.None;
 
             LeftSec -= realDt;
             if (LeftSec <= 0f)

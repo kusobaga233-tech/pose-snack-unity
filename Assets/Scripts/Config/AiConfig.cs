@@ -29,8 +29,24 @@ namespace PoseSnake.Config
             /// <summary>附近没有食物时随机游走的范围。</summary>
             public const float WanderRadius = 900f;
 
-            /// <summary>侦测危险的半径。</summary>
-            public const float AvoidRadius = 230f;
+            /// <summary>
+            /// 侦测别人身体 / 蛇头的半径（世界像素；实际值再按"自己比基准粗出来的部分"外扩）。
+            /// 2026-11 重标（判定半径 = 视觉半径之后）：撞别人躯干的判定从 17.2 涨到 44.3（×2.58），
+            /// 而 230 是按 17.2 的判定调的 —— 判定变粗后"看见"到"撞上"只剩 186px，一次满舵避让就要吃掉 77px，
+            /// 于是 AI 大量死在"看着对方的身体撞上去"。放宽到 260 后实测（200 局）
+            /// 撞躯干 10.0 → 7.2 次/局，而追击意图不变（近场斥力另见 AiConstants.HazardPushGain）。
+            /// </summary>
+            public const float AvoidRadius = 260f;
+
+            /// <summary>
+            /// 贴墙斥力的作用距离（世界像素）：头离撞墙判定线小于该值就开始产生「朝场内」的转向偏好，
+            /// 权重 = clamp01(1 - d / WallAvoidDist)²，随距离减小按平方增大（见 AiConstants.WallAvoidGain）。
+            /// 2026-11 加入：重标后撞墙 3.2 → 5.2 次/局（避让变强后被别人的身体挤向墙），而前方探路
+            ///（ProbeDist 190 + 生存 110）只沿航向看 —— 沿墙平行游、或刚被挤偏而航向还没指向墙时探针始终
+            /// 指在世界内，一声不吭，于是需要一条不看朝向的径向信号。取 240：比 AvoidRadius(260) 低一档
+            ///（不跟「绕开别人的身体」抢方向盘），又比墙体探针的硬边距（WallPad + 30 = 40）早 6 倍预警。
+            /// </summary>
+            public const float WallAvoidDist = 240f;
 
             /// <summary>向前探路的距离。</summary>
             public const float ProbeDist = 190f;
@@ -179,23 +195,37 @@ namespace PoseSnake.Config
             /// 旧版危险点循环里直接跳过自己的身体，AI 完全无视自身；绕小圈时头会追上第 9 节以后而暴毙。
             /// 这里沿目标方向做一次短前瞻：近处有自己的身体就改选一条不撞的航线，不是禁止自撞 ——
             /// 两侧都堵死、转向来不及、走神期间不避让，所以偶尔照样会咬到自己。
-            /// 下面 3 个数值是标定值（目标「自撞死亡 / AI 全部死亡 ≈ 30%」，20 种子 × 60 秒/局）：
-            /// 96/44/1.20 → 74.5%；130/55/1.45 → 56.3%；145/58/1.55 → 49.0%；155/62/1.70 → 36.8%；
-            /// 162/66/1.77 → 31.0% ← 采用；165/68/1.80 → 27.6%；175/70/1.85 → 20.5%。
-            /// 已验证副作用：AI 总死亡约减半、平均长度上升、吃食约 -20%、撞墙略增。
+            ///
+            /// **2026-11 重标（判定半径 = 视觉半径 + 最小转弯半径恒为 77 之后）**
+            /// 那两项改动把 AI 的死因结构整个换掉了：自撞判定 9.9 → 20.9（×2.11），
+            /// 但撞别人躯干 17.2 → 44.3（×2.58，分母涨得更多），于是"自撞占比"反而从旧标定的 30% 掉到 25.5%；
+            /// 旧表（162/66/1.77 → 31%）还是在"固定角速度、满舵半径约 30px"的旧转向上量的 —— 现在满舵半径恒为 77，
+            /// 蛇已经绕不出能咬到第 12 节的小圈，自撞只来自"折返把身体折起来"，前瞻距离 / 危险半径 / 避让幅度
+            /// 都得按新几何重给（判定粗了 2.1 倍，前瞻却还是按 30px 半径给的 162，于是躲得太早太远，反而频繁掰方向）。
+            /// 重标结果（**200 局 × 120 秒/局**，脚本 bot 代打玩家，判据同旧表「自撞死亡 / AI 全部死亡」）：
+            ///   AvoidRadius 230 / 162 / 1.25 / 1.15（旧）                    → 自撞 25.5%（7.3 次/局，总死亡 28.5）
+            ///   AvoidRadius 260 / 162 / 1.25 / 1.15                          → 自撞 26.5%（6.7 次/局，总死亡 25.3，40 局试跑）
+            ///   AvoidRadius 260 / 155 / 1.18 / 1.10                          → 自撞 30.0%（8.1 次/局，总死亡 27.0）
+            ///   AvoidRadius 260 / 155 / 1.18 / 1.10 + TurnEase 1.30          → 自撞 31.1%（8.2 次/局，总死亡 26.5）← 采用
+            /// 采用档的副作用都量过：AI 平均存活 22.4 → 24.2 秒、总死亡 -7%，"互咬"没有消失（死于别的蛇仍占 49%：
+            /// 撞躯干 27% + 侧撞 19% + 吞并 3%），撞墙 3.2 → 5.2 次/局（避让变强后被别人的身体挤向墙，换来的是存活）。
             /// </summary>
             public static class SelfAvoid
             {
                 public static readonly bool Enabled = true;
 
-                /// <summary>沿目标方向看多远（世界像素）。</summary>
-                public const float LookAhead = 162f;
+                /// <summary>
+                /// 沿目标方向看多远（世界像素）。162 是按旧满舵半径 30px 给的；现在满舵 77px，
+                /// 再看 162 会把"其实还碰不到"的身体也算成危险，AI 于是频繁改线（看起来像在犹豫）。
+                /// 收到 155 = 约 2 个满舵半径，仍是"果断但不过度"的范围。
+                /// </summary>
+                public const float LookAhead = 155f;
 
                 /// <summary>
                 /// 侧向多近算危险：危险半径 = 身体半径 × DangerMul（另有下限 DangerRMin）。
                 /// 固定值怎么都不对：给细蛇 52px 太远（为碰不到的部位急转），给粗蛇 52px 又只有 8px 余量。
                 /// </summary>
-                public const float DangerMul = 1.25f;
+                public const float DangerMul = 1.18f;
 
                 /// <summary>危险半径下限（世界像素）。</summary>
                 public const float DangerRMin = 34f;
@@ -209,8 +239,10 @@ namespace PoseSnake.Config
                 /// <summary>
                 /// 避让转向幅度（弧度）。原来 1.77 = 101°，单次改写太猛，是「突然拐弯」的主因；
                 /// 降到 1.15（66°）后仍是果断避让，但不会把航线直接掰到反方向。
+                /// 2026-11 再收到 1.10（63°）：自撞判定变粗后仍存在"为 20px 擦边掰掉大半条航线"的过冲，
+                /// 收一档刚好让自撞率从 26.5% 回到 30%（见类注释的重标表）。
                 /// </summary>
-                public const float EscapeTurn = 1.15f;
+                public const float EscapeTurn = 1.10f;
             }
 
             /// <summary>
@@ -249,18 +281,18 @@ namespace PoseSnake.Config
             }
 
             /// <summary>
-            /// AI 自撞判定宽容度（只作用于 AI，玩家判定不变）。
-            /// AI 绕小圈时蛇头常只是「擦」到自己的身体节：略微缩小判定半径、从更靠后的节开始扫，
-            /// 让擦边不死、真正缠进去才死。不改 AI 决策 / 速度 / 觅食，所以没有撞墙变多、吃食变少这类副作用。
-            /// 两项与玩家一致（9 / 0.62）时等于关闭该宽容。
+            /// AI 自撞判定的宽容度（玩家完全不看这一项）。
+            /// 现行口径（2026-11「判定 = 视觉」之后）：自撞判定半径统一 = 当前身体半径 ×
+            /// GameConfig.Collide.HitTolerance(0.95)，玩家与 AI 同一个值；本类只剩 <see cref="Skip"/> 还有消费方 ——
+            /// 让 AI 从第 12 节起扫，头刚离身的那一小段仍算「擦边」，真正缠进去才死。
             /// </summary>
             public static class SelfHit
             {
-                /// <summary>跳过前 12 节。</summary>
+                /// <summary>
+                /// 自撞扫描起点（第 12 节 = 144px）：只决定「从第几节开始判」，不参与判定半径。
+                /// 玩家走 CollisionRules.PlayerSelfHitSkip(9)；这是 AI 侧唯一仍在生效的自撞宽容项。
+                /// </summary>
                 public const int Skip = 12;
-
-                /// <summary>AI 自撞判定半径 = 当前半径 × 0.45（9.9px）。</summary>
-                public const float RadiusMul = 0.45f;
             }
 
             /// <summary>
@@ -287,28 +319,7 @@ namespace PoseSnake.Config
                 };
             }
 
-            /// <summary>
-            /// NPC 蛇头造型池：每局洗牌抽 7 款发给 7 只 AI，一局之内不重复；
-            /// 池子比 AI 多 2 个，所以每局都有 2 款缺席，换局才出现新组合。
-            /// 玩家蛇头不参与分配，始终是原版。造型绘制见表现层；与性格是两套独立洗牌。
-            /// </summary>
-            public static class HeadStyle
-            {
-                public static readonly bool Enabled = true;
 
-                public static readonly string[] Pool =
-                {
-                    "googly",    // 斗鸡眼
-                    "bucktooth", // 大板牙
-                    "moustache", // 小胡子
-                    "shocked",   // 震惊
-                    "glitch",    // 故障
-                    "lowpoly",   // 几何
-                    "pixel",     // 像素
-                    "neon",      // 霓虹
-                    "block"      // 方头
-                };
-            }
         }
 
         /// <summary>

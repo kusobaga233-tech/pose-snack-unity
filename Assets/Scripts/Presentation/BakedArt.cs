@@ -14,7 +14,7 @@ namespace PoseSnake.Presentation
     ///     绘制方只回退那一层的程序化绘制，绝不让画面出现空洞；
     ///   · **静默**：加载失败不抛异常、不打日志（`Resources.Load` 缺失只会返回 null；内部调用异常也被吞掉）；
     ///   · **否定结果也缓存**：缺件的 key 只尝试一次，不会每帧重试 I/O。
-    /// 命名映射见 <see cref="PathFor"/>（与 docs/PRESENTATION_NOTES.md §6 的表格一一对应）。
+    /// 命名映射见 <see cref="PathFor"/>（与 docs/art-bible/PRESENTATION_NOTES.md §6 的表格一一对应）。
     /// 注意：PNG 的 `.meta` 由 Unity 自动导入生成，本文件不碰任何资源文件。
     /// </summary>
     public sealed class BakedArtSource : IArenaArtSource
@@ -53,77 +53,21 @@ namespace PoseSnake.Presentation
         // key → 文件名
         // ------------------------------------------------------------------
 
-        /// <summary>
-        /// 素材 key → Resources 路径（不含扩展名）的**首选**一条。取不到映射返回 null（调用方据此静默回退）。
-        /// 规则：`head/&lt;style&gt;/base#c&lt;idx&gt;`（按颜色烘焙的头底，首选）；
-        /// `head/&lt;style&gt;/{base|eyes|mouth|neck}`；`food/orb`、`food/face/&lt;face&gt;`、`food/crown`；
-        /// `powerup/{plate|boost|magnet}`；`backdrop/grid`；`skin/&lt;id&gt;`（角色皮肤头像）。
-        /// 完整的有序候选见 <see cref="PathCandidates"/>（头底会多一条"同款共用"的退路）。
-        /// </summary>
+        /// <summary>Return the packaged path for a live art key, or null.</summary>
         public static string PathFor(string key)
         {
             string[] list = PathCandidates(key);
             return list.Length > 0 ? list[0] : null;
         }
 
-        /// <summary>
-        /// key → 有序的 Resources 路径候选（第一个是首选）。
-        /// 头底有两条退路：
-        ///   1. `head_base_&lt;style&gt;_c&lt;idx&gt;`（该造型自己的彩色底）
-        ///   2. `head_base_&lt;共用造型&gt;_c&lt;idx&gt;`（googly / bucktooth / moustache / shocked 四款是同一个圆头轮廓，
-        ///      烘焙侧只出一套彩色底，于是这四款在**同一颜色索引**下读到同一张贴图 —— 同一条路径 ⇒
-        ///      `Resources.Load` 返回同一个实例，断言里用"路径字符串相等"来验证这一点）
-        /// 白底备用图（`head_base_&lt;style&gt;`）同样有"同款共用"的退路。
-        /// 角色皮肤只有一条：`skin/&lt;id&gt;` → `Baked/skin_&lt;id&gt;`（id 里带下划线，不能再按 `/` 切分）。
-        /// </summary>
+        /// <summary>Only current arena artwork is loadable. Retired skin and layered head keys have no mapping.</summary>
         public static string[] PathCandidates(string key)
         {
             if (string.IsNullOrEmpty(key)) return EmptyPaths;
 
-            if (key.StartsWith("skin/", System.StringComparison.Ordinal))
-            {
-                string skinId = key.Substring(5);
-                if (skinId.Length == 0) return EmptyPaths;
-                return One(Root + "skin_" + skinId);
-            }
-
-            if (key.StartsWith("head/", System.StringComparison.Ordinal))
-            {
-                int slash = key.IndexOf('/', 5);
-                if (slash < 0) return EmptyPaths;
-                string style = key.Substring(5, slash - 5);
-                string layer = key.Substring(slash + 1);
-
-                if (layer.StartsWith("base#c", System.StringComparison.Ordinal))
-                {
-                    int colorIndex = ArenaArt.Keys.ParseBaseColorIndex(layer);
-                    if (colorIndex < 0) return EmptyPaths;
-                    string shared = Heads.SharedBaseStyle(style);
-                    if (shared == style)
-                    {
-                        return new string[] { Root + "head_base_" + style + "_c" + colorIndex };
-                    }
-                    return new string[]
-                    {
-                        Root + "head_base_" + style + "_c" + colorIndex,
-                        Root + "head_base_" + shared + "_c" + colorIndex
-                    };
-                }
-                if (layer == "base")
-                {
-                    string shared = Heads.SharedBaseStyle(style);
-                    if (shared == style) return new string[] { Root + "head_base_" + style };
-                    return new string[] { Root + "head_base_" + style, Root + "head_base_" + shared };
-                }
-                if (layer == "eyes") return new string[] { Root + "eyes_" + style };
-                if (layer == "mouth") return new string[] { Root + "mouth_" + style };
-                if (layer == "neck") return new string[] { Root + "neck_" + style };
-                return EmptyPaths;
-            }
-
+            if (key == WebSixHeads.Reference) return One(Root + "web_six_reference");
             if (key == ArenaArt.Keys.FoodOrb) return One(Root + "food_orb");
             if (key == ArenaArt.Keys.FoodCrown) return One(Root + "food_crown");
-            if (key == ArenaArt.Keys.PowerupPlate) return One(Root + "powerup_plate");
             if (key == ArenaArt.Keys.BackdropGrid) return One(Root + "bg_grid_tile");
 
             if (key.StartsWith("food/face/", System.StringComparison.Ordinal))
@@ -144,48 +88,18 @@ namespace PoseSnake.Presentation
             return new string[] { path };
         }
 
-        /// <summary>
-        /// 全部已知 key（启动批量预载 / 断言用）。
-        /// **不含 `head/&lt;style&gt;/neck`**：Neck 层已从 <see cref="Heads"/> 整体删除、绘制期 0 引用，
-        /// 再预载就是白占一次启动时的 Texture2D 加载（`Assets/Resources/Baked/neck_*.png` 文件与
-        /// <see cref="ArenaArt.Keys.HeadNeck"/> 常量都保留，只是不再预载）。
-        /// 9 款 NPC × 3 层 + 9 款 × 8 色的彩色头底 + 玩家 × 3 层 + 食物 3 类 + 5 张脸 + 道具 3 张 + 背景点阵 1 = 113；
-        /// 再加角色皮肤 `skin/&lt;id&gt;`（有几个加几个，当前 skins.json 里 11 个）= 124。
-        /// </summary>
+        /// <summary>Warm the six-head sheet and shared arena art. Motion textures are loaded on first animated draw.</summary>
         public static string[] AllKeys()
         {
-            List<string> keys = new List<string>(160);
-            for (int i = 0; i < Heads.StyleKeys.Length; i++)
-            {
-                keys.Add(ArenaArt.Keys.HeadBase(Heads.StyleKeys[i]));
-                keys.Add(ArenaArt.Keys.HeadEyes(Heads.StyleKeys[i]));
-                keys.Add(ArenaArt.Keys.HeadMouth(Heads.StyleKeys[i]));
-            }
-            // 按颜色烘焙的头底（9 造型 × 8 色 = 72 张；烘焙侧会用"同款共用"把它们压到更少）
-            for (int i = 0; i < Heads.StyleKeys.Length; i++)
-            {
-                for (int c = 0; c < GameConfig.Palette.AiColors.Length; c++)
-                {
-                    keys.Add(ArenaArt.Keys.HeadBaseColored(Heads.StyleKeys[i], c));
-                }
-            }
-
-            keys.Add(ArenaArt.Keys.HeadBase(null));
-            keys.Add(ArenaArt.Keys.HeadEyes(null));
-            keys.Add(ArenaArt.Keys.HeadMouth(null));
-
+            List<string> keys = new List<string>(12);
             keys.Add(ArenaArt.Keys.FoodOrb);
             keys.Add(ArenaArt.Keys.FoodCrown);
             for (int i = 0; i < GameConfig.Palette.FoodFaces.Length; i++) keys.Add(ArenaArt.Keys.FoodFace(GameConfig.Palette.FoodFaces[i]));
 
-            keys.Add(ArenaArt.Keys.PowerupPlate);
-            keys.Add(ArenaArt.Keys.Powerup(PowerupType.Boost));
-            keys.Add(ArenaArt.Keys.Powerup(PowerupType.Magnet));
+            keys.Add(WebSixHeads.Reference);
+            keys.Add(ArenaArt.Keys.PowerupAtlas);
             keys.Add(ArenaArt.Keys.BackdropGrid);
 
-            // 角色皮肤头像：目录里有几个角色就预载几张（256×256，10 张 ≈ 2.5MB，换来换皮时零卡顿）
-            int skinCount = SkinCatalog.Count;
-            for (int i = 0; i < skinCount; i++) keys.Add(ArenaArt.Keys.Skin(SkinCatalog.IdAt(i)));
             return keys.ToArray();
         }
 
@@ -249,8 +163,10 @@ namespace PoseSnake.Presentation
                 if (!source.TryGet(keys[i], out part)) continue;
                 found++;
                 // 一次性把"烘焙贴图到底有没有 mipmap"打进日志（只看第一张，启动时一行）：
-                // 皮肤头在屏上只有 ~100px 却采 256px 贴图，若 mipmap 还开着，GPU 会掉到 mip1/mip2 → 直接糊。
-                // mipmaps=1 表示只有 mip0（= 已关闭，Baked/*.png.meta enableMipMap: 0），>1 表示仍在掉 mip。
+                // 皮肤头在屏上只有 ~91px（1080p：3.777 × 24.64 世界单位 × 0.978 px/单位）却采 256px 贴图
+                // ⇒ 缩小采样 2.81×，**必须**有 mipmap 才能让 GPU 用 mip1/mip2 平均掉被跳过的纹素；
+                // 关掉 mipmap 时每个目标像素只读 4 个纹素，α 轮廓会按纹素网格抖动 = 边缘锯齿（已实测 27.9% 硬跳变 → 0）。
+                // mipmaps=1 表示只有 mip0（= 已关闭）；>1 表示 mip 链在（skin_*.png.meta enableMipMap: 1）。
                 if (!logged && part.Texture != null)
                 {
                     logged = true;
@@ -258,7 +174,7 @@ namespace PoseSnake.Presentation
                     Debug.Log("[Art] " + keys[i] + " " + t.width + "x" + t.height
                         + " mipmaps=" + t.mipmapCount
                         + " filter=" + t.filterMode
-                        + "（期望 mipmaps=1 = 只用 mip0）");
+                        + "（期望 mipmaps>1：256px 贴图缩到 ~91px 必须走 mip）");
                 }
             }
             if (found <= 0) return null;

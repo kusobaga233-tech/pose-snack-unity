@@ -14,7 +14,7 @@ namespace PoseSnake.Core
         /// <summary>世界内唯一 id（0..7）。</summary>
         public int Id;
 
-        /// <summary>昵称（"你" / "玩家 2" / "AI 1"…）。</summary>
+        /// <summary>昵称（"你" / "玩家 2" / AI 按本局皮肤起的名字，如「辣条蛇」「奥斯卡蛇」…；名字表见 <see cref="SnakeNames"/>）。</summary>
         public string Name;
 
         /// <summary>主色（#RRGGBB）。</summary>
@@ -25,6 +25,12 @@ namespace PoseSnake.Core
 
         /// <summary>真人序号（0 = 玩家 1、1 = 玩家 2，AI 恒 -1）。</summary>
         public int PlayerIndex;
+
+        /// <summary>
+        /// 本帧名次（1 起）。与 <see cref="Ranking"/> 同一次排序写回，所以「我的名次」、实时榜每一行、
+        /// 结算列三处永不打架；快照本身也按它升序生成（第 1 名在第 0 行）。
+        /// </summary>
+        public int Rank;
 
         /// <summary>是否存活；false 时 Length 恒为 0。</summary>
         public bool Alive;
@@ -41,8 +47,11 @@ namespace PoseSnake.Core
         /// <summary>本局峰值节数（同长度裁决 / 结算"最长 X 节"）。</summary>
         public int PeakLength;
 
-        /// <summary>本局击杀次数。</summary>
+        /// <summary>本局击杀次数（全部击杀：侧撞、围杀、正面吞并都算）。界面不展示，只做统计。</summary>
         public int Kills;
+
+        /// <summary>本局正面吞并次数（头撞头且长短分明）：名次裁决第三级与「吞并」读数都读它。</summary>
+        public int Swallows;
 
         /// <summary>本局死亡次数。</summary>
         public int Deaths;
@@ -99,6 +108,9 @@ namespace PoseSnake.Core
     /// <summary>
     /// 场上全部蛇的展示快照（每帧由 GameWorld 重建，行对象/数组复用，不产生 GC）。
     /// 玩法职责：M5/M6 的唯一展示数据源 —— 颜色、名字、节数、复活状态、风格、蛇头 key、增益、走神标记。
+    /// **行的顺序 = 名次升序**（第 1 名在第 0 行，同长度按 Ranking 的四重裁决）：实时榜是"从上往下第 1 到第 8"，
+    /// 视图层照抄下标就是正确的榜序，不需要自己排。原来按蛇 id 顺序生成时，榜只在左边挂名次数字、行不跟着名次动，
+    /// 「前 3 名高亮」也高亮到了固定位置的三条蛇 —— 这是 2026-11 修掉的排行口径 bug。
     /// </summary>
     public sealed class RosterSnapshot
     {
@@ -124,7 +136,7 @@ namespace PoseSnake.Core
             get { return _count; }
         }
 
-        /// <summary>只读视图：下标 0..Count-1 是有效行（顺序与 GameWorld.Snakes 一致）。</summary>
+        /// <summary>只读视图：下标 0..Count-1 是有效行（**名次升序**，第 1 名在最前）。</summary>
         public IReadOnlyList<RosterEntry> Rows
         {
             get { return _rows; }
@@ -191,7 +203,7 @@ namespace PoseSnake.Core
             _count = 0;
         }
 
-        /// <summary>追加一行（世界层按 GameWorld.Snakes 的顺序逐条写）。</summary>
+        /// <summary>追加一行（世界层按**名次升序**逐条写，见 GameWorld.RebuildRoster）。</summary>
         internal void Add(RosterEntry entry)
         {
             if (_count >= _rows.Length) return;

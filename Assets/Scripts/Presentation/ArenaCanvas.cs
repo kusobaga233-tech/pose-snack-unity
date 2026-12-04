@@ -5,9 +5,11 @@ namespace PoseSnake.Presentation
 {
     /// <summary>
     /// 竞技场画布：把 MeshPainter 一帧的顶点/颜色/索引上传到**一张** Mesh，挂在一个 MeshRenderer 上。
-    /// 玩法职责：整个画面（背景 + 墙 + 食物 + 蛇 + 粒子 + 冲击波 + 闪白）只有 1 个 draw call，
+    /// 玩法职责：整个画面（背景 + 墙 + 食物 + 道具 + 蛇 + 粒子 + 冲击波 + 闪白）只有 1 个 draw call，
     /// 且运行时零美术资源 —— 材质用的是内置 shader（Sprites/Default → UI/Default → Hidden/Internal-Colored
-    /// 三级回退），贴图是一张 4×4 纯白，构建时不会被剥离（TECH_DESIGN / 素材可替换性讨论的结论）。
+    /// 三级回退），贴图默认是一张 4×4 纯白，构建时不会被剥离（TECH_DESIGN / 素材可替换性讨论的结论）。
+    /// 唯一的例外是道具图标：<see cref="SetAtlas"/> 把主贴图换成 `Baked/powerup_atlas`（图集原点仍是纯白），
+    /// 于是图标和底盘能在**同一张网格里**按提交顺序叠放（层次问题见 ArenaRenderer.DrawWorld）。
     /// z 排序：全部顶点 z = 0，依靠「三角形提交顺序 + ZWrite Off + 透明队列」定层次。
     /// </summary>
     public sealed class ArenaCanvas
@@ -21,6 +23,8 @@ namespace PoseSnake.Presentation
         private Bounds _bounds;
         private Bounds _worldBounds;
         private readonly MeshPainter _painter;
+        /// <summary>材质贴图是不是图集（= 需要逐帧上传 UV）。默认 false：4×4 纯白贴图下面 UV 没有意义。</summary>
+        private bool _useUvs;
 
         public ArenaCanvas()
         {
@@ -110,10 +114,26 @@ namespace PoseSnake.Presentation
             {
                 _mesh.SetVertices(_painter.Vertices);
                 _mesh.SetColors(_painter.Colors);
+                if (_useUvs) _mesh.SetUVs(0, _painter.Uvs);
                 _mesh.SetTriangles(_painter.Triangles, 0);
             }
             // Mesh.Clear() 会把 bounds 归零，而 MeshRenderer 靠 bounds 做剔除 —— 每帧必须写回去。
             _mesh.bounds = _bounds;
+        }
+
+        /// <summary>
+        /// 把主网格材质换成道具图标图集（图集原点 (0,0) 处有一块纯白，见 PowerupIcons）。
+        /// 换完之后 <see cref="MeshPainter.TexturedQuad"/> 才能画出图标；其余图元的顶点色照旧透传，
+        /// 因为它们的 UV 全落在那一块纯白上（<see cref="MeshPainter.WhiteUv"/>）。
+        /// **must be called before the first RenderFrame**（ArenaPresenter.Build 里）：
+        /// 材质只有一个贴图槽，图集加载失败时保持 4×4 纯白 + 程序化兜底，画面不会出现空洞。
+        /// </summary>
+        public void SetAtlas(Texture2D atlas, Vector2 whiteUv)
+        {
+            if (atlas == null || _material == null) return;
+            _material.mainTexture = atlas;
+            _painter.WhiteUv = whiteUv;
+            _useUvs = true;
         }
 
         /// <summary>释放（Boot 换场景 / 退出时调）。</summary>

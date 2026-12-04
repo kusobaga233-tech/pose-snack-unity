@@ -116,7 +116,12 @@ namespace PoseSnake.Config
             /// <summary>旧版固定吞并成长（关闭 KillReward 时回退到这个值）。</summary>
             public const int GrowPerKill = 5;
 
-            /// <summary>撞墙判定的内缩量。</summary>
+            /// <summary>
+            /// 撞墙判定的**基准**内缩量 = 墙体内沿的视觉线（表现层按它画墙体边界）。
+            /// 实际致死线 / 贴墙线不在这里：= WallPad + 1.12r（头视觉半径），即头心走到这个距离时
+            /// 头的**边缘**正好贴住墙面 —— 见 CollisionRules.WallMargin（1.12 = 下面的 HeadRadiusMul）。
+            /// 所以判定侧不要再直接拿 WallPad 当死线，只说"基准"。
+            /// </summary>
             public const float WallPad = 10f;
 
             /// <summary>
@@ -194,16 +199,44 @@ namespace PoseSnake.Config
             public const float ScaleMax = 180f;
         }
 
-        /// <summary>转向：只在 Snake.Update 里以受限角速度追目标角。</summary>
+        /// <summary>
+        /// 转向 = **曲率上限（最小转弯半径）**，不再是固定角速度。
+        /// 每帧最多转 ω·dt，ω = 当前速度 / 半径 ⇒ 满舵轨迹半径恒定 = Snake.Radius × MinRadiusMul，
+        /// 与体感倍率、长度减速、加速道具全都无关（慢时不会再画出"比身体还小"的圈）。
+        /// </summary>
         public static class Turn
         {
-            /// <summary>基础转向角速度（弧度/秒），暴露给设置面板。</summary>
+            /// <summary>
+            /// 最小转弯半径倍率（× 蛇的基准身体半径 Snake.Radius = 22）：默认 3.5 → 半径 77 世界单位。
+            /// 这是"满舵能画多大的圆"的唯一旋钮；越大越笨重。安全下限 2.2（= 48.4，仍大于最大体宽 44）。
+            /// </summary>
+            public const float MinRadiusMul = 3.5f;
+
+            public const float MinRadiusMulMin = 2.2f;
+            public const float MinRadiusMulMax = 6.0f;
+
+            /// <summary>
+            /// 单个子步允许的最大转角（弧度）。一帧"转一次再直行"在满舵时是内接多边形，
+            /// 所以 Δθ 超过本值就把这一帧拆成 ceil(Δθ / 本值) 个子步（每步转 Δθ/k 再走 v·dt/k）。
+            /// 0.15 rad 时半径误差 ≤ 0.1%，肉眼与最小二乘拟合都认为它是圆。
+            /// </summary>
+            public const float MaxStepAngle = 0.15f;
+
+            /// <summary>
+            /// 【仅兼容保留】旧版固定转向角速度（弧度/秒）。移动已改由 MinRadiusMul 决定，本值**不参与转向**；
+            /// 保留是因为 PoseLog 仍在转储这个键（该文件不在本次改动范围内）。
+            /// </summary>
             public const float Rate = 8.5f;
 
+            /// <summary>【仅兼容保留】旧版滑块范围，含义见 Rate。</summary>
             public const float RateMin = 2f;
+
             public const float RateMax = 18f;
 
-            /// <summary>要掉头（角度差大）时的补偿，避免手感过于难受。</summary>
+            /// <summary>
+            /// 【仅兼容保留】旧版"大角度掉头补偿"。曲率上限下它**不能**再放大每帧转角，
+            /// 否则最小半径会随目标角度变小（掉头比直行更灵活），所以转向不再读它。
+            /// </summary>
             public const float ReverseBoost = 1.35f;
 
             // 注意：死区 Deadzone 必须放在 Pose 段 —— PoseTracker 读的是 Pose 组；
@@ -250,9 +283,7 @@ namespace PoseSnake.Config
         }
 
         /// <summary>
-        /// 道具：加速（速度倍率 5 秒）、磁铁（吸附近食物 10 秒）。
-        /// 全场都能拾取（AI 也会抢）；AI 吃到加速会改变转弯半径、吃到磁铁会大幅增加吃食，
-        /// 「自撞占 AI 死亡 30%」的基线是按 AiCanPickup = true 重新标定过的，改动要重跑 diag。
+        /// 道具：保留加速、磁铁，追加六道具；玩家与 AI 共用同一配置。
         /// </summary>
         public static class Powerups
         {
@@ -262,7 +293,10 @@ namespace PoseSnake.Config
             public static readonly bool AiCanPickup = true;
 
             /// <summary>全场维持多少个道具。</summary>
-            public const int TargetCount = 7;
+            public const int TargetCount = 9;
+
+            // Number of contiguous PowerupType values (0..7); used by the pool and buff timers.
+            public const int TypeCount = 8;
 
             /// <summary>被拾取后隔几秒补一个（真实时间，暂停不计时）。</summary>
             public const float SpawnSec = 5f;
@@ -304,12 +338,65 @@ namespace PoseSnake.Config
                 public const string Color = "#5BC8FF";
                 public const string Label = "磁铁";
             }
+
+            public static class Shield
+            {
+                public const float DurationSec = 8f;
+                public const string Color = "#62E8FF";
+                public const string Label = "护盾";
+            }
+
+            public static class LightBody
+            {
+                public const float DurationSec = 8f;
+                public const float RadiusMul = 0.70f;
+                public const string Color = "#A0F5A5";
+                public const string Label = "轻身";
+            }
+
+            public static class SharpTurn
+            {
+                public const float DurationSec = 8f;
+                // First-pass tuning; GDD specifies faster steering, not a multiplier.
+                public const float TurnRadiusMul = 0.70f;
+                public const string Color = "#FFAD58";
+                public const string Label = "锐角";
+            }
+
+            public static class Gluttony
+            {
+                public const float DurationSec = 10f;
+                public const int FoodGrowth = 2;
+                public const int BigFoodGrowth = 6;
+                public const string Color = "#FFC66E";
+                public const string Label = "贪食";
+            }
+
+            public static class PoisonSpike
+            {
+                public const float DurationSec = 8f;
+                public const string Color = "#DD84FF";
+                public const string Label = "毒刺";
+            }
+
+            public static class Repulsion
+            {
+                public const float DurationSec = 5f;
+                // First-pass tuning; GDD gives the duration but leaves radius/speed open.
+                public const float Radius = 250f;
+                public const float MaxSpeed = 180f;
+                public const string Color = "#FF83A6";
+                public const string Label = "排斥";
+            }
         }
 
         /// <summary>单局规则：2 分钟一局，时间到按「结束瞬间的长度」排名，不采用积分制。</summary>
         public static class Round
         {
-            /// <summary>"timed" = 限时排位 | "endless" = 无尽练习（不结算）。</summary>
+            /// <summary>
+            /// 本局赛制，唯一合法值 "timed"（2 分钟限时）。练习 / 无尽档已彻底删除（2026-11-25），
+            /// 保留该常量只是因为结算快照（RoundResult.Mode）与启动日志仍引用它。
+            /// </summary>
             public const string Mode = "timed";
 
             public const float DurationSec = 120f;
@@ -380,11 +467,66 @@ namespace PoseSnake.Config
             public const float RespawnFreezeMax = 1.5f;
         }
 
+        /// <summary>
+        /// 重生（玩家 / AI 共用）：选点既要离所有存活蛇足够远，又要落在"相机能把蛇头摆在画面正中"的范围内。
+        /// 为什么单列一段：这两个条件以前分别藏在 SpawnPlanner（只避头 + 50 次失败退中心）与相机侧的
+        /// ViewRules.ClampCenter 里，谁都不知道对方存在 —— 于是复活点经常贴着墙，相机被夹在边界上，
+        /// 玩家复活后蛇头永远不在画面中心。现在由 Core 一处说了算（见 GameWorld.RespawnPlanner）。
+        /// </summary>
+        public static class Respawn
+        {
+            /// <summary>
+            /// 重生点到**所有**存活蛇（头 + 每一节身体）中心的最小距离（世界单位）= 任务里的 RespawnSafeRadius。
+            /// 量级（世界 4800×2700、桌面单屏 1600×900）：900 = 0.56 屏宽 / 1.0 屏高 ——
+            /// 出生瞬间最近的敌人至少在一整屏高之外；玩家还另有 3 秒复活倒计时 + 1.4 秒无敌 + 0.5 秒静止保护。
+            /// 8 条蛇铺满全场时这个值经常无解（正是要有降级路径的原因，见 RespawnPlanner.Pick）。
+            /// </summary>
+            public const float SafeRadius = 900f;
+
+            /// <summary>随机撒点次数：命中 ≥ SafeRadius 就当场采用（保留"每次复活位置都不同"的随机感）。</summary>
+            public const int RandomTries = 24;
+
+            /// <summary>
+            /// 降级最远点采样的网格步长（世界单位）：撒点全部落空时，在整个可用矩形上铺一层网格，
+            /// 取"到最近敌人距离最大"的格点。100 大于一条蛇的身体直径（44~88），分辨率够用；
+            /// 网格只有 33×19 ≈ 600 个候选，一次重生算一遍是毫秒级（重生不是每帧路径）。
+            /// </summary>
+            public const float GridStep = 100f;
+
+            /// <summary>
+            /// 镜头可居中的横向内缩 = 桌面基准视野半宽（View.W / 2 = 800）。
+            /// 重生点离左右世界边界至少这么远，CameraRig.ClampCenter 才夹不到它，蛇头才能真的落在画面正中。
+            /// 口径说明：这是"桌面 16:9"主用例的保守值；超宽屏视野更宽（半宽 &gt; 800）、竖屏手机更高（半高 &gt; 450），
+            /// 那些比例下相机仍可能被世界边界夹一点，但蛇头一定在画面内、不会出画。
+            /// </summary>
+            public const float ViewInsetX = View.W * 0.5f;
+
+            /// <summary>同上，纵向内缩 = 桌面基准视野半高（View.H / 2 = 450）。</summary>
+            public const float ViewInsetY = View.H * 0.5f;
+        }
+
         /// <summary>碰撞规则（贪吃蛇大作战口径）。</summary>
         public static class Collide
         {
-            /// <summary>头撞头的判定半径 = 双方半径平均值 × 该值。</summary>
+            /// <summary>
+            /// 【仅兼容保留】旧版头撞头系数：判定半径 =（双方半径平均值）× 该值（= (ra+rb)×0.5×2.05）。
+            /// 自 2026-11「判定 = 视觉」改动后，头撞头直接用两个蛇头的视觉半径相加（1.12ra + 1.12rb），
+            /// 本值**不再参与任何判定**，留着只为让外部旧引用仍能编译 —— 别再往新代码里写 2.05。
+            /// </summary>
             public const float HeadRadius = 2.05f;
+
+            /// <summary>
+            /// 判定半径的全局容差：**判定距离 = 视觉半径之和 × 该值**（身体 / 头撞头 / 撞躯干 / 自撞共用）。
+            /// 为什么不是 1.00：
+            ///   · 1.00 把"这一帧刚好压在描边像素上"也判成死。60fps、300 单位/秒时一帧走 5 单位，
+            ///     判定圈每帧都在"差一点"与"过一点"之间跳；
+            ///   · 蛇身 / 蛇头是带描边与高光的圆，视觉上"贴着"的那一圈本来就有 1~2 像素的过渡带；
+            ///   · 取 1.00 的观感是"两个圆还差一丝却死了"—— 那正是本次要修掉的毛病（判定远小于视觉）
+            ///     反过来矫枉过正成的另一个版本。
+            /// 0.95 的实际尺度：两个 r=22 的圆相切距离 44.3 → 收进 2.2 单位（不到半帧位移），
+            /// 只吃掉边界那一像素；肉眼可见的重叠（穿模）仍然判死，所以判定依旧"和视觉一样粗"。
+            /// </summary>
+            public const float HitTolerance = 0.95f;
 
             /// <summary>双方"朝对方冲"的余弦都 ≥ 该值 → 判为正面相撞（cos(57°) ≈ 0.55）。</summary>
             public const float HeadOnCos = 0.55f;
@@ -494,11 +636,24 @@ namespace PoseSnake.Config
             /// <summary>
             /// 同一个候选连续胜出多少帧才真正写进绑定（防单帧鬼影）。
             /// 3 帧 @60fps ≈ 50ms，对玩家无感；真机 30fps 时 ≈ 100ms，仍在"站定即可"范围内。
+            /// 注意：它不是绑定时机，只是**候选稳定**的门槛 —— 绑定还要等举手进度条满（见 RaiseHoldSec）。
             /// </summary>
             public const int BindConfirmFrames = 3;
 
-            /// <summary>举手保持多久算准备完成（用户确认：1 秒，左右手均可）。</summary>
-            public const float RaiseHoldSec = 1.0f;
+            /// <summary>
+            /// 举手保持多久算准备完成（用户确认：**1.5 秒**，左右手均可）。
+            /// 这一个值同时决定三件事，改它三处一起变：
+            ///   ① 准备卡卡片进度条的 0→100%（BootFlow.UpdateReadyUi / HUD 的 UiRules.RaiseFill）；
+            ///   ② PoseDebug.RaiseConfirmed（PoseSourceBase.Sample 里 RaiseTimerSec ≥ 它）；
+            ///   ③ **绑定时机**：PoseBinder 只有在它满（raiseHeld = true）之后才写绑定（候选 → 举手满 → 绑定）。
+            /// </summary>
+            public const float RaiseHoldSec = 1.5f;
+
+            /// <summary>
+            /// 松手后进度条回退的速度（每秒掉多少「进度秒」）。1.5s 满格 × 2.0 = 0.75s 退到 0：
+            /// 玩家松手时看得到条往回走（不是瞬间清零），但也不会让"抬一下手"白攒进度。
+            /// </summary>
+            public const float RaiseFalloff = 2.0f;
 
             /// <summary>旧版"检测到人持续这么久就自动开局"，现已不参与开局判定。</summary>
             public const float AutoStartSec = 1.0f;
@@ -506,8 +661,21 @@ namespace PoseSnake.Config
             /// <summary>人在画面里却一直举不了手时的兜底：等这么久也放行。</summary>
             public const float RaiseWaitMaxSec = 8f;
 
-            /// <summary>摄像头就绪后即使一个人都没识别到，最多等这么久也强制开局（绝不让玩家卡在准备画面）。</summary>
-            public const float ForceStartSec = 2.5f;
+            /// <summary>
+            /// 摄像头就绪后即使一个人都没识别到 / 没举手，最多等这么久也强制开局（绝不让玩家卡在准备画面）。
+            /// **硬规则：必须 &gt; RaiseHoldSec + 余量**（当前 1.5 + 1.5 = 3.0s）—— 否则自动放行会抢在正常举手
+            /// 走满之前发车，把「进度条满才绑定」这条流程截断（「准备界面进度条没走满就进游戏」的根因之一）。
+            /// 计时锚点不是「进入准备阶段」，而是「该槽位第一次出现可信候选」（见 BootFlow.ForceElapsedSec）；
+            /// 到点也不会直接发车：先把该槽位卡片进度条补满到 100%（显示「自动开始」）再走同一判据。
+            /// </summary>
+            public const float ForceStartSec = RaiseHoldSec + 1.5f;
+
+            /// <summary>
+            /// 自动放行把卡片进度条补满到 100% 之后、到真正发车之间留的可见停留（秒）。
+            /// 为什么要有：只补逻辑不补视觉，等于「进度条还没走满就进游戏」还在；这 0.3 秒让玩家看到 100%
+            /// （卡片「已就绪」+ 准备层「自动开始」），之后才打 startReason=auto 那一行发车日志。
+            /// </summary>
+            public const float AutoFillShowSec = 0.30f;
 
             public const int CamWidth = 960;
             public const int CamHeight = 720;
@@ -696,6 +864,19 @@ namespace PoseSnake.Config
                 return r0 * mul;
             }
             return r0;
+        }
+
+        /// <summary>
+        /// 最小转弯半径（世界单位）= 基准身体半径 × 调参倍率 —— 满舵轨迹半径的唯一真相源。
+        /// 用**基准**半径（22）而不是按节数变粗的当前半径：否则同一次满舵画出的圆会随长度变化，
+        /// 而本次改动的目的正是"操作相同 ⇒ 圆相同"。非法 / 非正倍率退回默认值，其余夹回滑块区间。
+        /// </summary>
+        public static float TurnRadius(float minRadiusMul)
+        {
+            float mul = (float.IsNaN(minRadiusMul) || float.IsInfinity(minRadiusMul) || minRadiusMul <= 0f)
+                ? Turn.MinRadiusMul
+                : Mathf.Clamp(minRadiusMul, Turn.MinRadiusMulMin, Turn.MinRadiusMulMax);
+            return Snake.Radius * mul;
         }
     }
 }

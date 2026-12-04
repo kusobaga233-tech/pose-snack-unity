@@ -1,4 +1,5 @@
 using UnityEngine;
+using PoseSnake.Config;
 
 namespace PoseSnake.Presentation
 {
@@ -98,40 +99,145 @@ namespace PoseSnake.Presentation
             /// 虚线节奏（SeamDash / SeamGap）同比 ×1.5，保持原来的疏密观感。
             /// </summary>
             public const float SeamWidth = 3f;
-        }
 
-        // ------------------------------------------------------------------
-        // 边界墙（render.js drawWorldWalls 148-194）
-        // ------------------------------------------------------------------
+            // ------------------------------------------------------------------
+            // 边界墙（视觉层；碰撞线永远是 GameConfig.Snake.WallPad，不在这里重复写）
+            // ------------------------------------------------------------------
+            // 原实现（render.js drawWorldWalls）只在视口边离墙 40 单位以内才画，等于"撞上才看得见"。
+            // 现在：视野与墙体（或它的内侧光晕）相交就画；实心墙的内沿**精确落在碰撞线**上，
+            // 厚度只向世界外侧长（800 单位），预警只改亮度 / 光晕 / 暗角，不改任何位置与判定。
 
-        public static class Wall
-        {
-            /// <summary>墙线内缩（render.js 151 行 pad = 6）。</summary>
-            public const float Pad = 6f;
+            /// <summary>
+            /// 墙体实心厚度（世界单位）：从碰撞线（WallPad = 10）向**世界外沿**方向铺 800 单位
+            /// （常规一屏宽 1600 的一半；1080p 单人档 1 单位 = 1.2px → 960px = 半屏宽）。
+            /// 内沿仍然精确落在碰撞线上，所以玩家看到的"墙边缘"还是那条判定线，碰撞线本身没动。
+            /// 为什么是 800：镜头允许半屏越出碰撞线时，这 800 单位正好把屏幕那一半兜住，外面不会是纯色空洞。
+            /// </summary>
+            public const float WallThickness = 800f;
 
-            /// <summary>墙体线宽（render.js 164 行 lineWidth = 14）。</summary>
-            public const float Width = 14f;
+            /// <summary>
+            /// 厚度方向的渐变切片数：800 单位切成 16 片大四边形（每片 50 单位），
+            /// 逐顶点色插值给出连续渐变 —— 不按像素 / 逐格画，顶点预算可以忽略（16×4 顶点/侧）。
+            /// </summary>
+            public const int WallThicknessSlices = 16;
 
-            /// <summary>预警判定距离：玩家离墙 &lt; 320 开始变亮（render.js 159 行 1 - near / 320）。</summary>
-            public const float WarnRange = 320f;
+            /// <summary>墙体内沿的高亮线宽度（压在最靠近战场的那一侧，标出"真正会死的位置"）。</summary>
+            public const float WallCore = 2.5f;
 
-            /// <summary>基础不透明度（render.js 163 行 0.35 起）。</summary>
-            public const float AlphaBase = 0.35f;
+            /// <summary>向战场内侧扩散的能量光晕宽度（世界单位）：只发光、不参与判定。</summary>
+            public const float WallGlowWidth = 80f;
 
-            /// <summary>预警叠加的不透明度（render.js 163 行 danger × 0.55）。</summary>
-            public const float AlphaWarn = 0.55f;
+            /// <summary>远场光晕不透明度（0.10 = 只在墙内侧铺一层很淡的红晕，墙的本体靠内沿与厚墙读出来）。</summary>
+            public const float WallGlowAlpha = 0.10f;
 
-            /// <summary>脉冲角速度：sin(now / 140ms) → 周期 0.88 秒。</summary>
-            public const float PulseSpeed = 1f / 0.14f;
+            /// <summary>预警时额外叠加的光晕不透明度（越近越亮；最终被 WallGlowAlphaMax 封顶）。</summary>
+            public const float WallGlowWarnAlpha = 0.50f;
 
-            /// <summary>光晕层线宽（对应 render.js 的 shadowBlur 40：用一条更宽的淡线近似，不用阴影）。</summary>
-            public const float GlowWidth = 34f;
+            /// <summary>预警距离：蛇头距该侧墙 &lt; 220 单位开始渐亮 / 脉冲（1080p 下约 1/4 屏高）。</summary>
+            public const float WallWarnDist = 220f;
 
-            /// <summary>光晕层不透明度（shadowColor alpha 0.9 × 大范围摊薄）。</summary>
-            public const float GlowAlpha = 0.13f;
+            /// <summary>压迫距离：蛇头距该侧墙 &lt; 80 单位时加同侧暗角（越近越暗、越红）。</summary>
+            public const float WallDangerDist = 80f;
 
-            /// <summary>只画"看得见的一段"：视野边进入墙内这么远才画（render.js 169 行 pad + 40）。</summary>
-            public const float DrawInset = 40f;
+            /// <summary>未预警时的墙体核心不透明度：0.45 保证"在视野里就看得见"，不靠预警才显形。</summary>
+            public const float WallAlphaBase = 0.45f;
+
+            /// <summary>预警时叠加到核心上的不透明度（乘脉冲；最终被 WallCoreAlphaMax 封顶）。</summary>
+            public const float WallAlphaWarn = 0.55f;
+
+            /// <summary>热色内沿的最大不透明度（旧版触墙时是 1.0；厚墙之后收一档，锚点仍最亮但不刺眼）。</summary>
+            public const float WallCoreAlphaMax = 0.92f;
+
+            /// <summary>内侧光晕的不透明度上限（旧版 0.75 在 960px 厚的墙边会发糊）。</summary>
+            public const float WallGlowAlphaMax = 0.60f;
+
+            /// <summary>墙体近端（贴着碰撞线）的基础不透明度：半屏大面积色块的"底噪"不能太高。</summary>
+            public const float WallBodyAlphaNear = 0.50f;
+
+            /// <summary>预警时近端额外叠加的不透明度（乘脉冲；最终被 WallBodyAlphaMax 封顶）。</summary>
+            public const float WallBodyWarnAlpha = 0.16f;
+
+            /// <summary>墙体不透明度硬上限：预警最亮也不超过它（0.64 ≈ 近端仍有 36% 背景透出来，不刺眼）。</summary>
+            public const float WallBodyAlphaMax = 0.64f;
+
+            /// <summary>厚度方向的不透明度衰减指数：alpha = 近端 × (1 − t)^1.15（t = 距碰撞线 / 800）。</summary>
+            public const float WallBodyFalloffPow = 1.15f;
+
+            /// <summary>墙体颜色：碰撞线附近相对墙色的提亮量（基础）。</summary>
+            public const float WallFaceMix = 0.12f;
+
+            /// <summary>预警时再往白色多混的比例（乘 warn × pulse；0.16 = 触墙时亮面接近粉白）。</summary>
+            public const float WallFaceWarnMix = 0.16f;
+
+            /// <summary>墙面由"亮面"转入"暗体"的厚度比例（前 5% ≈ 40 单位是受光立面，之后是压暗的墙顶）。</summary>
+            public const float WallBodyFaceSpan = 0.05f;
+
+            /// <summary>墙体外缘颜色往背景底色混合的比例：让 800 单位末端真的"融进背景"，不是一道硬边。</summary>
+            public const float WallBodyFadeToBase = 0.72f;
+
+            /// <summary>暗体相对墙色的压暗量（0.55 = 深红黑）。</summary>
+            public const float WallBodyDarken = 0.55f;
+
+            /// <summary>核心内沿相对墙色的基础提亮量（远场也不至于是一条暗红线）。</summary>
+            public const float WallHotBase = 0.14f;
+
+            /// <summary>近墙时核心色往白色提亮的比例（0.55 = 最近时墙体偏白热，与远场暗红拉开层次）。</summary>
+            public const float WallHotMix = 0.55f;
+
+            /// <summary>预警脉冲幅度（±6%）：墙带面积是旧墙的 130 倍，±10% 会读成整块半屏在闪。</summary>
+            public const float WallPulseDepth = 0.06f;
+
+            /// <summary>预警脉冲角速度（弧度/秒）：周期约 1.5 秒，慢到不晃眼、又能读出"危险在呼吸"。</summary>
+            public const float WallPulseSpeed = 4.2f;
+
+            /// <summary>暗角最大不透明度（0.42 只在贴墙的最内侧出现，不遮蛇身）。</summary>
+            public const float WallVignetteAlpha = 0.42f;
+
+            /// <summary>暗角从屏幕边缘往内延伸的深度（世界单位；1080p 下约 180px）。</summary>
+            public const float WallVignetteDepth = 150f;
+
+            /// <summary>暗角色 = 墙色再压暗这么多（0.85 → 近黑的深红，压在深蓝背景上有压迫感但不突兀）。</summary>
+            public const float WallVignetteDarken = 0.85f;
+
+            /// <summary>暗角强度的距离曲线指数：&lt;1 让中近距离就明显起来（0.9），不用等到贴脸。</summary>
+            public const float WallVignettePow = 0.9f;
+
+            /// <summary>栅栏立柱间距（世界单位）：每隔 30 单位一根，读起来是"发光围栏"而不是一条色带。</summary>
+            public const float WallPostGap = 30f;
+
+            /// <summary>栅栏立柱宽度（世界单位，沿墙方向）。</summary>
+            public const float WallPostWidth = 3.5f;
+
+            /// <summary>
+            /// 栅栏立柱**向世界外侧**伸出的亮段长度（世界单位）：旧实现是 16 单位伸进战场，
+            /// 现在改成 56 单位伸进墙顶，配合贯穿全厚的淡条纹把"厚度"读出来；纯装饰，不参与判定。
+            /// </summary>
+            public const float WallPostLength = 56f;
+
+            /// <summary>栅栏立柱亮段的基础不透明度（远场也看得见一排栏杆）。</summary>
+            public const float WallPostAlpha = 0.30f;
+
+            /// <summary>预警时亮段额外叠加的不透明度（乘脉冲；上限 = WallPostAlpha + WallPostWarn）。</summary>
+            public const float WallPostWarn = 0.18f;
+
+            /// <summary>立柱亮段末端的不透明度占近端的比例（0.38 → 向前淡出，不是一根硬棒）。</summary>
+            public const float WallPostTailAlpha = 0.38f;
+
+            /// <summary>立柱往白色提亮的比例（比墙体更亮一点，远看是一排亮点）。</summary>
+            public const float WallPostWhite = 0.12f;
+
+            /// <summary>外缘收边线宽度（世界单位）：明确"800 单位墙到这里为止"。</summary>
+            public const float WallOuterEdgeWidth = 3f;
+
+            /// <summary>外缘收边线的基础不透明度（比墙暗一档，不抢内沿的锚点）。</summary>
+            public const float WallOuterEdgeAlpha = 0.30f;
+
+            /// <summary>预警时外缘线额外叠加的不透明度（乘脉冲）。</summary>
+            public const float WallOuterEdgeWarn = 0.10f;
+
+            /// <summary>外缘收边线相对墙色的压暗量（0.72 → 近黑的深红）。</summary>
+            public const float WallOuterEdgeDarken = 0.72f;
+
         }
 
         // ------------------------------------------------------------------
@@ -147,12 +253,146 @@ namespace PoseSnake.Presentation
             public const float GlowAlpha = 0.13f;
 
             /// <summary>
+            /// **并集墨层**的底色（arena 背景色的近似值，实测局内背景 ≈ (5,24,35)）。
+            /// 蛇的深色描边从"半透明条带"改成了"预合成的不透明条带"（见 Renderer.DrawSnakeRibbon）：
+            /// 墨色 = 0.5 × SnakeOutline 叠在 (InkBase + GlowAlpha × 光晕色) 之上。
+            /// 为什么必须这么做：半透明描边自己重叠时 alpha 会 0.5 → 0.75 → 0.875 地累加，
+            /// 自交处于是"越深越黑"，读起来就是第 3、4 层；预合成成不透明色之后，
+            /// 同一层墨无论重叠多少次都是同一个颜色 —— 第 3 层及以下自然合并成一层。
+            /// 代价：墨层不再透出背后的背景/光晕（原来透出 50%）。InkBase 与真实背景的差
+            /// 最多是背景光斑带来的 ±(16,10,6)，落在描边上的误差只有它的一半。
+            /// </summary>
+            public static readonly Color InkBase = PresColor.Rgba(5, 24, 35, 1f);
+
+            /// <summary>
             /// 深色描边额外宽度（render.js 508 行 R * 2 + 5）。**观感修订 5 → 6**：
             /// 描边是"半径各加 OutlineExtra/2"，1080p 单人档 1 单位 = 1.2px → 单边 3.0px；
             /// 双人分屏时视野高 1012 → 1.07px/单位，单边只有 2.7px（&lt; 3px 可见线）。
             /// +1 之后分屏单边 3.2px，两种档位都在电视上采样后仍能看出描边。
             /// </summary>
             public const float OutlineExtra = 6f;
+
+            /// <summary>
+            /// 蛇身条带外缘的羽化宽度（世界单位，= <see cref="MeshPainter.StripFeather"/> 的 featherPx）。
+            /// **默认开，1f**：1080p 单人档 1 世界单位 ≈ 1 像素，1 单位正好盖住一整级整像素台阶。
+            /// 根因：整张 Mesh 走 ZWrite Off + 无 MSAA 的透明队列（QualitySettings 里 antiAliasing = 0），
+            /// 斜边只能整像素跳变；近垂直 / 近水平的边（斜率 0.1~0.2）每 6~8 像素就是一级 1px 台阶，
+            /// 读起来就是"一节一节贴起来的"（结算页竖直蛇柱上最明显，局内贴近竖直的蛇身段同样有）。
+            /// 做法见 MeshPainter.StripFeather：外缘补一圈 1px 宽、内缘满色 → 外缘 α0 的过渡带，
+            /// 等价于 canvas stroke 的抗锯齿。**纯观感**：碰撞、半径、点列、层序一律不动。
+            /// 0 = 关闭（逐像素回到加羽化之前）。
+            /// </summary>
+            public const float EdgeFeatherPx = 1f;
+
+            /// <summary>
+            /// **光晕层单独使用的**外缘羽化宽度（世界单位 = featherPx），3.3f。
+            /// 为什么和 EdgeFeatherPx 分开：主体 / 墨层描边的 1px 羽化已经验收过（见上一条），不能动。
+            /// 为什么从 2f 加到 3.3f（重要，别调回去）：光晕现在拆成 <see cref="GlowLayers"/> 层，
+            /// 相邻两层的半宽差 = GlowExtra/2 × (1 - 0.78) = 3.3，正好等于本值 ——
+            /// 于是**每层的外缘过渡带首尾相接**，四段斜坡拼成一条从内缘 13% 到外缘 0 的连续斜坡，
+            /// 中间没有平台。若仍是 2px，四段斜坡只盖住 8 个单位，剩下的 4~5 个单位是一条等 α 平台，
+            /// 平台本身就会读成"边界"（上一版看到的就是这条平台的边）。
+            /// 0 = 关闭（回到硬边，逐层都会露出硬边，仅用于对照）。
+            /// </summary>
+            public const float GlowFeatherPx = 3.3f;
+
+            /// <summary>
+            /// 外层光晕的**同心层数**（外宽内窄、外淡内浓，全部压在同一条带里）。
+            /// 为什么不是"一条等 α 条带 + 羽化"：等 α 条带从描边外缘一直铺到 R+15，
+            /// 中间 12px 亮度完全不变，最后 2px 才掉到 0 —— 眼睛读到的就是一条有明确边界的色带。
+            /// 拆成多层之后，每层只贡献总 α 的 1/4，四层的过渡带首尾相接 = 整条带都在降。
+            /// </summary>
+            public const int GlowLayers = 4;
+
+            /// <summary>
+            /// 各层半宽占"光晕额外半宽"（GlowExtra/2 = 15）的比例，**外 → 内**：
+            /// 100% / 78% / 56% / 34% ⇒ 半宽 r+15 / r+11.7 / r+8.4 / r+5.1，
+            /// 相邻差 3.3 = <see cref="GlowFeatherPx"/>，四层的过渡带因此首尾相接、没有平台。
+            /// 最内层（34%）的半宽 r+5.1 仍包住描边外缘（r+3），所以内缘位置与改前完全一致。
+            /// </summary>
+            public static readonly float[] GlowLayerWidth = { 1f, 0.78f, 0.56f, 0.34f };
+
+            /// <summary>
+            /// 各层**叠加后的累计不透明度**（外 → 内）：0.0325 / 0.065 / 0.0975 / 0.13。
+            /// 注意这是"合成结果"而不是"每层 α"：α 是乘性合成（1-(1-a)(1-b)…），
+            /// 若把 0.13 直接当最外层的 α 再往里叠，合成峰值会变成 0.24（= 1.84 × 改前），
+            /// 峰值亮度就与改前不一致了。逐层 α 由 Renderer 现算：
+            /// a_k = (C_k - C_{k-1}) / (1 - C_{k-1}) ⇒ 0.0325 / 0.0336 / 0.0348 / 0.0360。
+            /// 四段等量下降（每段 0.0325）⇒ 亮度剖面是一条**等斜率**的斜坡（实测每像素 ≈1.9/255）。
+            /// </summary>
+            public static readonly float[] GlowLayerComposite = { 0.0325f, 0.065f, 0.0975f, 0.13f };
+
+            /// <summary>
+            /// **曲率限宽**：光晕半宽的上限 = 本值 × 该点的局部曲率半径（0 = 关闭，回到固定宽度）。
+            /// 为什么必须限（真机"急弯内侧一条亮竖线"的根因）：光晕半宽是 r+15（16 节 r=22 时 37），
+            /// 而满舵时**绘制点列的局部曲率半径**并不等于设计值 77 —— 拖拽链把尾巴越卷越紧，
+            /// 实测同一帧从蛇头的 96 一路降到尾巴的 27（tools/render-verify --mode scene，lock16 第 239 帧）。
+            /// 内侧偏移曲线的半径 = R - w：只要 w &gt; R，内侧就翻过曲率中心、条带自己叠自己，
+            /// α 乘性累加（实测合成 α 峰值 0.58 = 直线段的 4.4 倍 / +87 级亮度），读起来就是一条亮带。
+            /// 0.85 留 15% 余量：w ≤ 0.85R ⇒ 内侧偏移半径 ≥ 0.15R &gt; 0，几何上不可能再翻。
+            /// 取 0.85 而不是 1.0：折线法线是中心差分，±3 点外接圆半径对局部尖点略有高估。
+            /// </summary>
+            public const float GlowCurveWidthSafe = 0.85f;
+
+            /// <summary>
+            /// 曲率限宽的**宽度地板**（相对基准半宽）：再尖的折返也只收到 20%（= 7.4 世界单位），
+            /// 此时整条光晕都比蛇身细（22）⇒ 被不透明的身体 + 墨层完全盖住，等于"光晕在折返处收没了"。
+            /// 为什么必须有地板：外接圆半径在共线/折返处会趋近 0，若宽度也归零，
+            /// Strip* 的四边形退化成零面积三角形，既浪费顶点又会在别处留下数值噪声。
+            /// </summary>
+            public const float GlowCurveWidthMin = 0.2f;
+
+            /// <summary>
+            /// 曲率限宽时的 **α 淡出**起点（相对基准半宽）：宽度系数 ≤ 本值时 α 直接归零，
+            /// 到 1 时恢复满 α，中间线性。为什么宽度收缩还不够：羽化带固定 3.3 宽，
+            /// 宽度收到 25（= 墨层外缘）时羽化带仍伸出 1.3 单位、α≈0.03 —— 就是一条 1px 细线。
+            /// 0.7 ⇒ 半径 &lt; 30.5 的那一段（尾巴卷紧处）光晕整体淡出，不会留下任何细线。
+            /// </summary>
+            public const float GlowCurveFadeBelow = 0.7f;
+
+            /// <summary>
+            /// 头部光晕的收窄段长度（**头半径的倍数**）：只在**紧贴蛇头的最后一小段**把光晕半宽收到
+            /// 蛇头半径、α 收到 0，收口藏进蛇头轮廓里（避免头两侧溢出）。
+            /// 2.6（上一版）的代价（用户反馈"光晕没延到脖子、头看起来是秃的"）：16 节蛇的收窄段有
+            /// 64 世界单位，而整条蛇才 ≈270 单位 —— 距头 30~60 单位的**脖子**正好落在 22%~3% 的 α 上，
+            /// 读起来就是"发光在脖子处就断了"。
+            /// 1.1 = 27 单位（16 节，r=22 / 头半径 24.64）/ 54 单位（120 节，头半径 49.28）：
+            /// 收窄段只剩一圈"领口"，脖子起恢复满 α。实测（tools/render-verify，straight16，1x 单元）：
+            /// d=27..36 的相邻阶跃 ≤ **1.95/255**（单调、无回升），t=-30（脖子）处仍是满亮度 45.1
+            /// —— 改前同一位置是 20.6 = 纯背景（这就是"光晕在脖子处断了"）。
+            /// 见 tools/render-verify/glow_profiles.py 的 `head` 模式。
+            /// 0 = 关闭收窄（回到"光晕在蛇头中心被一刀切"的旧观感）。
+            /// </summary>
+            public const float HeadGlowTaperHeadRadii = 1.1f;
+
+            /// <summary>
+            /// 头部收窄段在蛇头处的宽度系数**下限**：正常值取 headRadius / (r+15)
+            /// （16 节 ≈ 0.67、120 节 ≈ 0.84，即光晕外缘贴住蛇头轮廓）；本值只在"蛇头半径比光晕半宽还大"
+            /// 的退化配置下生效，作用只是防止半宽收到 0、Strip* 退化成零面积三角形。
+            /// </summary>
+            public const float HeadGlowTaperWidthMin = 0.2f;
+
+            /// <summary>
+            /// 尾端光晕的 α 渐隐长度（**节距 SegDist 的倍数**）：从尾巴尖往前这段弧长内，α 从
+            /// <see cref="TailGlowTaperFloor"/> 平方升到 1（尾巴尖处最暗、往内 2.6 个节距恢复满亮度）。
+            /// 为什么只做 α、不做半宽：光晕轮廓仍与身体平行，亮度沿长度单调变暗，不会在尾巴上多出一条
+            /// "越收越细"的锥形边界。2.6 × 18 = 46.8 世界单位（16 节 ≈ 全长的 17%，120 节 ≈ 2%）。
+            /// 实测（tools/render-verify，1x 单元，d = 27/30/33）：尾端相邻阶跃 **7.48 → 1.44 / 7.35 → 1.40 /
+            /// 6.36 → 1.33**（/255），剖面单调无回升；120 节同口径 **9.97 → 1.58**。
+            /// 0 = 关闭（回到"满 α 一直铺到尾尖"的上一版）。
+            /// </summary>
+            public const float TailGlowTaperSegDist = 2.6f;
+
+            /// <summary>
+            /// 尾巴尖处条带**还剩**的 α 比例（0.45）：尾端圆盖的合成峰值同样乘它，于是
+            /// "条带 α → 0.45"再交给圆盖的径向剖面（r+5.1 → r+18.3 分 4 条环带）继续收到 0。
+            /// 为什么不直接收到 0：尾巴最后 15 单位是**身体自己的圆盖**（半径 r×0.98），光晕必须
+            /// 在它外面继续存在一圈，否则圆形身体盖直接切在背景上 —— 用户看到的"明显的圆形边界"
+            /// 就是这条（上一次的收窄修法让圆盖的 alphaScale 变成 0，圆盖整块没画出来）。
+            /// 0.45 让尾端一圈仍有 ≈8~12/255 的柔和光晕托住身体圆盖，同时整条尾巴明显收暗；
+            /// 0 = 圆盖消失（回到裸露的圆形身体盖），1 = 等于没渐隐。
+            /// </summary>
+            public const float TailGlowTaperFloor = 0.45f;
 
             /// <summary>内部高光条宽度倍数（render.js 551 行 R * 0.6）。</summary>
             public const float HighlightWidth = 0.6f;
@@ -211,10 +451,34 @@ namespace PoseSnake.Presentation
             public const float PulseSwell = 0.05f;
 
             /// <summary>
-            /// 亮度脉冲往白色提亮的强度上限（烘进主体顶点色，取代原来的半透明白圆盘）。
-            /// 0.55 时最亮的一节是"主色 + 55% 白"，仍能看出发色，不会糊成纯白。
+            /// 扫光的"加色"峰值上限：烘进主体顶点色，叠加量 = 提亮色 × k，k ≤ 0.35
+            /// （提亮色每个通道都 ≤ 1，所以"原色 + 0.35"是严格上界，实测亮色身体会先到白、暗色 AI 也明显提亮）。
+            /// 普通食物峰值 0.35；金果在 Snake 里 ×1.4（0.49，规格里的"更亮一点"）。
+            /// 旧值 0.55 是"整条一起往暖白混"的写法，配合旧的逐帧传递只会变成头上一闪；
+            /// 现在由 Snake 的波前波形决定"哪几节在亮"，这里只决定"亮多少"。
             /// </summary>
-            public const float PulseTint = 0.55f;
+            public const float PulseTint = 0.35f;
+
+            /// <summary>
+            /// 扫光提亮色里"暖白"所占比例（0.5 = 主体色与暖白各一半）：
+            /// 0 会变成纯提亮主体色（暗色 AI 发闷），1 会变成纯白（规格要求"不要纯白"）。
+            /// </summary>
+            public const float PulseWhite = 0.5f;
+
+            /// <summary>
+            /// 扫光经过时内部高光脊额外提亮的比例（0.55 = 在原有的 0.22 白之上再往白推到约 0.65）：
+            /// 身体受 "原色 + 0.35" 的峰值约束，但高光脊本来就是 specular 线，把它推到接近白
+            /// 才会读成"一道亮光扫过去"而不是"这一段颜色浅一点"。仍走同一份 _colsRidge，几何不变。
+            /// </summary>
+            public const float SweepRidgeWhite = 0.55f;
+
+            /// <summary>
+            /// 扫光经过时**外层光晕**额外增加的不透明度（0.34 ⇒ 0.13 → 0.47）：
+            /// 身体加色受 "+0.35" 约束，但光晕本来就在身体外圈，是原型 additive 光斑的等价物；
+            /// 把它一起点亮，亮光才会"溢出"轮廓、在电视上一眼看到在扫。
+            /// 实现只改现有光晕条带的逐点顶点色（复用 _colsTail / _halfTail），不新增顶点 / draw call / 分配。
+            /// </summary>
+            public const float SweepGlowAdd = 0.34f;
 
             /// <summary>头部椭圆横向半径倍数（render.js 774 行 hr * 1.06）。</summary>
             public const float HeadEllipseX = 1.06f;
@@ -259,6 +523,14 @@ namespace PoseSnake.Presentation
             public const float BoostGlowPulse = 0.14f;
 
             /// <summary>
+            /// 加速光晕**尾端圆盖**外缘的羽化带宽（世界单位）：光晕条带的两个侧边本来就是硬边
+            /// （与 render.js 一致），但圆盖是一段**圆弧**——半径处一刀切就是"看得见的边界"
+            /// （与 GLOW_FIX §2 里被否掉的 Disc 同一个坑）。所以圆盖内部与条带同 α、只在半径方向
+            /// 补一条 3.3 单位（= 光晕最外层的 GlowFeatherPx）的过渡带，两段圆弧读起来一样柔。
+            /// </summary>
+            public const float BoostGlowCapFeather = 3.3f;
+
+            /// <summary>
             /// 身体路径的圆头/圆尾盖段数（原型的 lineCap = round）。**观感修订 10 → 24**：
             /// 尾盖半径约 12 世界单位（≈15px），10 段的弦长 9.4px 是能看出棱角的半圆；
             /// 24 段弦长降到 3.9px，与描边/光晕共用同一个段数，三层盖子轮廓一致。
@@ -267,6 +539,94 @@ namespace PoseSnake.Presentation
 
             /// <summary>身体路径每节的浮点判定：相邻节点距离小于它就跳过（防止 NaN 与退化条带）。</summary>
             public const float MinSegLen = 0.01f;
+
+            // ------------------------------------------------------------------
+            // 转弯的最小弧度（转角松弛；只作用于绘制点列，不碰模拟 / 碰撞 / 长度）
+            // ------------------------------------------------------------------
+
+            /// <summary>
+            /// 相邻三点夹角的最小目标（度）：任意 "p[i-1] - p[i] - p[i+1]" 内角 ≥ 150°（单点转折 ≤ 30°）。
+            /// 为什么是 150：满舵（最小转弯半径 77 = Radius 22 × MinRadiusMul 3.5）在 18 单位的节距下
+            /// 每节只转 13.4°，稳态圆的夹角是 166.5° —— 也就是说 **150° 这个门槛只拦"非稳态尖点"**
+            /// （拖拽链折返、长蛇抽稀采样、细分中点过冲），正常的直线 / 缓弯 / 满舵圆一律不动。
+            /// 实测（tools/render-verify，60fps，真 Snake.Update，9 个场景）：改前细分后的最尖值
+            /// 80.8°（120 节满舵）/ 100.4°（16 节加速）/ 132.0°（300 节）；
+            /// 改后同一批场景**最尖 155.4°**，没有任何一个顶点 &lt; 150°（直线 / 缓弯逐位不变）。
+            /// </summary>
+            public const float MinCornerAngleDeg = 150f;
+
+            /// <summary>
+            /// 转角松弛每遍把超限顶点朝"两侧邻居中点"移动的比例（0 = 关闭该项）。
+            /// 0.55 × 3 遍 = 实测最稳的一组（更软 ⇒ 摊得更匀）：80.8° → 160.3°，全场最尖 155.4°。
+            /// 调大的代价是位移变粗、身体会在折返处被啃掉；调小则收敛不到位（gain 0.4 时仍有 148°）。
+            /// 注意门槛（MinCornerAngleDeg）在它前面把关：满舵稳态圆是 166.5°，本来就不进来，所以本值
+            /// 只影响"非稳态尖点"那一小撮顶点，不会把正常的弯道越磨越直。
+            /// </summary>
+            public const float CornerRelaxGain = 0.55f;
+
+            /// <summary>
+            /// 转角松弛的迭代遍数（每遍都是 Jacobi：整遍从同一份快照读数，左右对称）。
+            /// 每个顶点只能把它自己的转折"分给"两侧邻居，所以一个 180° 的折返要摊 3 遍才能落到
+            /// 30°/顶点以下；实测 2 遍最尖 148.8°（仍差一点点），3 遍 155.4°，4 遍只多 0.3°（收益归零）。
+            /// 成本：8 条蛇 × ≤480 点 × 3 遍 × 2 级 ≈ 2.3 万次点积/帧，0 分配（见 Renderer.RelaxCorners）。
+            /// </summary>
+            public const int CornerRelaxIterations = 3;
+
+            /// <summary>
+            /// 单遍最大位移 = 本值 × 该点**较短**邻边长（0.6）。
+            /// 这是几何安全阀：位移永远小于邻边长，点不会被拉过邻居 ⇒ 不会自交翻转、不会把身体缩成一团。
+            /// 实测两级的合计位移 ≤ 12.1 单位（= 0.55 × 身体半宽 22）；"绘制中心线离模拟身体节点的最远距离"
+            /// 从 1.1~2.3 升到 4~13 单位，仍远小于身体半宽 ⇒ 画出来的条带**仍然完整覆盖模拟身体**（没有缩水）。
+            /// </summary>
+            public const float CornerRelaxEdgeCap = 0.6f;
+
+            /// <summary>
+            /// 邻边短于此值的顶点直接跳过松弛。这种点画出来的条带四边形本身就是一条缝（宽度还在、长度趋于 0），
+            /// 夹角再尖也看不见；而它的"夹角"在数值上会被噪声放大（实测未过滤时最尖 0.2°、边 0.4 单位）。
+            /// 统计口径同理：tools/render-verify 的"最小夹角"只统计**两侧邻边都 ≥ 8 单位**的顶点。
+            /// </summary>
+            public const float CornerRelaxMinEdge = 2f;
+            // ------------------------------------------------------------------
+            // 渲染侧「画头朝向」一阶低通（2026-11-30 修「AI 蛇头小幅度高频摇摆」）
+            // 只作用于**画头**（Heads.Params.HeadingRad + 皮肤头像的旋转角），
+            // Snake.Heading / 身体路径点 / AI 决策一律不碰 —— 玩法零影响。
+            // ------------------------------------------------------------------
+
+            /// <summary>
+            /// 画头朝向的一阶低通时间常数 τ（秒）。**帧率无关**：α = 1 − e^(−dt/τ)，
+            /// 不用 Lerp(a, target, k·dt) 那种近似（不同帧率下收敛速度会变）。
+            /// 来由（tools/ai-wobble 实测：12 Hz 台阶 3.6°→0.6°；证据 art-bake/ai-wobble/analysis.md）：
+            /// AI 每 83 ms（12 Hz）才更新一次指令角、两次决策之间朝向被零阶保持冻住，蛇头对指令是
+            /// "够得着就一帧对齐"（3.64°/帧 = ωmax·dt）⇒ 台阶 p90 3.63°、56% 的帧零转动、角速度 RMS 123°/s，
+            /// 肉眼读成 12 Hz / 3~4° 的头部脉冲摇摆。
+            /// τ = 0.08 s 时 12 Hz 处 |H| = 1/√(1+(2π·12·0.08)²) = 0.164 ⇒ 3.6° 台阶压到 0.6°；
+            /// 改后实测（art-bake/head-smooth/compare.md，同一 runA 窗口）：
+            ///   · 8–15 Hz 幅值 1.46° → 0.26°（×0.18，与 |H| 吻合）、15–30 Hz 0.62° → 0.07°；
+            ///   · 逐帧"脉冲"（扣掉真实转速后的 p90）3.63° → 0.58°，理论 3.63×0.164 = 0.59°；
+            ///   · 零转动帧 56% → 0%（台阶没了，改成匀速滑行）。
+            /// 注意：**逐帧 |Δθ| 的 p90 只能到 2.29°**，因为该窗口里 AI 本身在以 43~218°/s 转向
+            /// （满舵就是 3.6°/帧，任何 τ 都压不掉；τ=0.12 s 也只到 2.16°，却要付 26° 滞后）。
+            /// 代价：转向时头部滞后 ≈ τ·ω（60°/s 时 4.8°、满舵 218°/s 时 17.4°），读感是"头比脖子软一档"。
+            /// 上限 0.12 s：再大满舵滞后 &gt; 26°，会被看成"头没转过去"。
+            /// </summary>
+            public const float HeadViewTauSec = 0.08f;
+
+            /// <summary>
+            /// 画头低通的「断帧复位」门槛（秒）：两次画头之间的帧时钟差超过它就直接对齐目标、不做低通。
+            /// 覆盖：复活倒计时（GameConfig.Ai.RespawnDelay = 3 s）、结算演出、暂停、镜头切走再切回、进程被挂起。
+            /// 取 3τ ≈ 0.24 s：小于它的掉帧仍按真实 dt 积分（数学上本来就该继续收敛）；大于它说明这一帧
+            /// 跨过了"看不见的空白"，继续平滑只会把旧角度硬拽过来（用户说的"甩头"）。
+            /// </summary>
+            public const float HeadViewResetGapSec = 0.25f;
+
+            /// <summary>
+            /// 传送判定距离（世界单位/帧）：头位置一帧跳得比它还远 ⇒ 视为瞬移（复活 / 新一局出生 / 传送），
+            /// 直接对齐目标、不做低通。
+            /// 合法位移上界 = 最大速度 300 × 加速 1.65 = 495 单位/秒 × 本类允许积分的最大 dt 0.25 s ≈ 124 单位，
+            /// 取 160 留 29% 余量；而复活点由 RespawnPlanner 保证离所有活蛇 ≥ 900 单位、新一局出生点更是全换 ——
+            /// 160 不会把正常移动误判成瞬移。
+            /// </summary>
+            public const float HeadViewTeleportDist = 160f;
         }
 
         // ------------------------------------------------------------------
@@ -302,9 +662,14 @@ namespace PoseSnake.Presentation
             public const float BodyLighten = 0.5f;
             public const float BodyDarken = 0.3f;
 
-            /// <summary>顶部高光椭圆的位置与尺寸（render.js 243 行 ellipse(-r*0.34, -r*0.42, r*0.24, r*0.15)）。</summary>
+            /// <summary>
+            /// 顶部高光椭圆的位置与尺寸（全部是半径比例，无绝对偏移）。
+            /// SpecY 从 -0.42 抬到 -0.58：眼位按本轮的 0.42r / -0.12r 排布后，眼白上缘到球心约 0.37r，
+            /// 旧高光的下缘 0.27r 会压进左眼（截图里像一片多出来的白色"眉毛"，左右不对称）；
+            /// 抬到 0.58r 后下缘 0.43r，与眼白留 0.06r 空隙，高光仍在本体圆内（上缘 0.73r）。
+            /// </summary>
             public const float SpecX = -0.34f;
-            public const float SpecY = -0.42f;
+            public const float SpecY = -0.58f;
             public const float SpecRX = 0.24f;
             public const float SpecRY = 0.15f;
 
@@ -315,18 +680,104 @@ namespace PoseSnake.Presentation
             public const float CrownSpeed = 4f;
             public const float CrownSwing = 0.12f;
 
-            /// <summary>表情：眼睛位置（render.js 285-287 行 eyeY=-r*.05 / eyeX=r*.34 / eyeR=r*.25）。</summary>
-            public const float EyeY = -0.05f;
-            public const float EyeX = 0.34f;
+            /// <summary>
+            /// 五官骨架（表情豆）—— 所有表情共用同一套眼位，逐表情只换嘴形。
+            ///
+            /// **居中不变量**：眼白墨迹上缘 = -EyeY + EyeR = +0.37r（10 段多边形实测 0.358r），
+            /// 每种表情的嘴/舌墨迹下缘都落在 -0.38~-0.42r（≈ 眼上缘的镜像）⇒ 五官关于球心平衡，
+            /// 五官 bbox 中心 = 球心 ±0.04r（离线探针 tools/face-calib 实测，≤ 验收线 0.06r）。
+            /// 旧版嘴心 0.30r、wide 下颌到 -0.56r、tongue 舌头到 -0.62r、sleepy 闭眼是"∪"，
+            /// 五种表情的 bbox 中心偏下 0.09~0.25r（happy -0.154 / wink -0.090 / wide -0.096 /
+            /// tongue -0.144 / sleepy -0.252）—— 截图里"眼睛偏上、嘴偏下"的根因。
+            ///
+            /// 坐标口径：y 常量一律是 render.js 的表情局部坐标 **+y 向下**（EyeY = -0.12 ⇒ 眼心在
+            /// 球心之上 0.12r）；Renderer 里 worldY = c.y - r * 常量。全部是 r 的比例 ⇒ 普通豆
+            /// r=24 与金果 r=29.28 自动同一套（金果只多一顶皇冠）。
+            ///
+            /// 验收线（tools/face-calib：真 Renderer 逐像素栅格化）：
+            ///   · 嘴心（嘴部墨迹 bbox 中心，世界坐标）∈ [-0.34r, +0.26r]；
+            ///   · 五官任一顶点到球心 ≤ 0.94r（呼吸压扁到 0.94r 的轮廓内），实测最大 0.71r；
+            ///   · 嘴的墨迹不得压进眼白椭圆（探针 eyeClearance 归一化距离 &gt; 1）。
+            /// </summary>
+            public const float EyeY = -0.12f;
+            public const float EyeX = 0.42f;
             public const float EyeR = 0.25f;
+
+            /// <summary>五官线宽（render.js 统一 r * 0.09，最小 1.1 世界单位）。</summary>
+            public const float FaceLine = 0.09f;
 
             /// <summary>眨眼周期（render.js 283 行 (time * 0.9 + seed) % 3.2 &gt; 3.0）。</summary>
             public const float BlinkPeriod = 3.2f;
             public const float BlinkSpeed = 0.9f;
             public const float BlinkTail = 0.2f;
 
-            /// <summary>嘴巴位置与摆动（render.js 336-337 行 mouthY = r*0.44 / wob = sin(time*7+seed)*r*0.05）。</summary>
-            public const float MouthY = 0.44f;
+            /// <summary>
+            /// 闭眼分两种（刻意设计，不是"同一只眼随手改角度"）：
+            ///   · **眨眼 / wink**：眼心向下偏 0.20·EyeR、半径 0.78·EyeR 的"∪"弧（世界下半圆），
+            ///     和原型 canvas 里的闭眼一致，压得低、像一条合上的眼缝；
+            ///   · **sleepy**：眼心向下偏 0.40·EyeR、半径 1.04·EyeR 的"∩"平拱（世界 0.15π~0.85π），
+            ///     宽度正好盖住整只眼白。上缘 = 0.12 − 0.10 + 0.26 + 0.045 ≈ 0.325r，
+            ///     和睁眼表情的 0.358r 只差 0.03r ⇒ sleepy 两只眼全闭也不会把五官重心拉下去。
+            /// 旧写法把 canvas 的 ∪ 角度直接搬进世界坐标（y 没翻），sleepy 墨迹上缘只剩 +0.01r，
+            /// bbox 中心因此低 0.25r —— 截图里"眯眼那颗重心最低"的根因。
+            /// </summary>
+            public const float LidDownRadiusMul = 0.78f;
+            public const float LidDownDropMul = 0.20f;
+            public const float LidDownA0 = 1.12f;
+            public const float LidDownA1 = 1.88f;
+            public const float LidUpRadiusMul = 1.04f;
+            public const float LidUpDropMul = 0.40f;
+            public const float LidUpA0 = 0.15f;
+            public const float LidUpA1 = 0.85f;
+
+            /// <summary>
+            /// wide（瞪眼 / 金果）：深色口腔 + 下半的粉色内舌。嘴心世界 -0.25r，墨迹 -0.080..-0.420r
+            /// （旧版嘴心 -0.30r、墨迹 -0.053..-0.550r，整张脸被压在下半区）。
+            /// </summary>
+            public const float MouthWideY = 0.25f;
+            public const float MouthWideRX = 0.26f;
+            public const float MouthWideRY = 0.17f;
+            public const float MouthWideInnerY = 0.315f;
+            public const float MouthWideInnerRX = 0.15f;
+            public const float MouthWideInnerRY = 0.062f;
+
+            /// <summary>happy：大笑弧（R 0.28，下半圆）。嘴心世界 -0.10r，墨迹 -0.187..-0.420r（弧底 -0.425r）。</summary>
+            public const float MouthHappyY = 0.10f;
+            public const float MouthHappyR = 0.28f;
+            public const float MouthHappyA0 = 1.12f;
+            public const float MouthHappyA1 = 1.88f;
+
+            /// <summary>wink：默认小笑弧（R 0.20）。嘴心世界 -0.17r，墨迹 -0.218..-0.415r。</summary>
+            public const float MouthWinkY = 0.17f;
+            public const float MouthWinkR = 0.20f;
+            public const float MouthWinkA0 = 1.10f;
+            public const float MouthWinkA1 = 1.90f;
+
+            /// <summary>sleepy：小嘴弧（R 0.16）。嘴心世界 -0.175r，墨迹 -0.227..-0.380r。</summary>
+            public const float MouthSleepyY = 0.175f;
+            public const float MouthSleepyR = 0.16f;
+            public const float MouthSleepyA0 = 1.15f;
+            public const float MouthSleepyA1 = 1.85f;
+
+            /// <summary>
+            /// tongue：小笑弧 + 粉舌。舌头必须**挂在嘴弧下方**（旧写法舌心只比嘴心低 0.12r、半高 0.20r，
+            /// 粉色椭圆整个盖在嘴弧中段上方，读成"粉色鼻子"）：现在舌心 0.32r、半高 0.085r，
+            /// 舌顶 -0.235r 落在嘴弧里、舌底 -0.401r 比弧底（-0.345r）再低 0.056r ⇒ 明确是吐出来的舌头。
+            /// 整个 tongue 墨迹 -0.203..-0.401r。
+            /// </summary>
+            public const float MouthTongueY = 0.16f;
+            public const float MouthTongueR = 0.14f;
+            public const float MouthTongueA0 = 1.15f;
+            public const float MouthTongueA1 = 1.85f;
+            public const float TongueY = 0.32f;
+            public const float TongueRX = 0.105f;
+            public const float TongueRY = 0.085f;
+
+            /// <summary>
+            /// 嘴的纵向摆动：wob = sin(t × MouthSpeed) × r × MouthWobble（world 单位）。
+            /// 只允许纵向（横向会读成"嘴偏了一侧"）。wide/tongue 的嘴与舌整体同相摆：
+            /// 摆到最低时 wide 的 bbox 中心到 -0.044r、tongue 到 -0.034r，仍在 ±0.06r 内。
+            /// </summary>
             public const float MouthWobble = 0.05f;
             public const float MouthSpeed = 7f;
 
@@ -364,35 +815,35 @@ namespace PoseSnake.Presentation
             /// <summary>上下浮动角速度（同上 2.6）。</summary>
             public const float BobSpeed = 2.6f;
 
-            /// <summary>外发光半径倍数（render.js 386 行 r * 2.6）。</summary>
-            public const float GlowRadius = 2.6f;
+            /// <summary>场上实心盘直径：旧 Ø48 加倍至 Ø96（世界单位）；不依赖食物、拾取距离或图标尺寸。</summary>
+            public const float PlateDiameter = 96f;
 
-            /// <summary>外发光不透明度（render.js 388 行 0.45）。</summary>
+            /// <summary>描边线宽 / 盘半径；48 × 0.1 = 4.8，描边外缘 Ø100.8。</summary>
+            public const float PlateStrokeFrac = 0.1f;
+
+            /// <summary>较小盘径的描边线宽下限（世界单位）。</summary>
+            public const float PlateStrokeMin = 1.6f;
+
+            /// <summary>柔光绝对半径（世界单位）：旧 62.4 → 80，不随圆盘加倍；白边外约 29.6 渐隐到 0。</summary>
+            public const float GlowRadius = 80f;
+
+            /// <summary>柔光中心 alpha（盘遮住中心）。</summary>
             public const float GlowAlpha = 0.45f;
 
-            /// <summary>旋转光环半径倍数（render.js 400 行 r * 1.35）。</summary>
-            public const float RingRadius = 1.35f;
-
-            /// <summary>旋转光环角速度（render.js 395 行 rotate(time * 0.9 + seed)）。</summary>
-            public const float RingSpeed = 0.9f;
-
-            /// <summary>旋转光环虚线段数（render.js 399 行 setLineDash([10, 8])，周长约 2π×1.35r）。</summary>
-            public const int RingDashes = 9;
-
-            /// <summary>旋转光环的实线占比（10 / (10 + 8)）。</summary>
-            public const float RingDuty = 10f / 18f;
-
-            /// <summary>旋转光环线宽（render.js 397 行 lineWidth = 3）。</summary>
-            public const float RingWidth = 3f;
-
-            /// <summary>底盘不透明度与白色描边（render.js 406 行 rgba(255,255,255,0.85)）。</summary>
-            public const float PlateStrokeAlpha = 0.85f;
-
-            /// <summary>视口裁剪外扩量（main.js 2489 行 pm = 90）。</summary>
+            /// <summary>视口外扩量：90 &gt; 最大柔光半径 80 + 浮动 4；双人视口交界沿用原有裁切。</summary>
             public const float CullMargin = 90f;
 
-            /// <summary>圆盘段数（半径 26）。**观感修订 16 → 24**：弦长 10.2px → 6.8px，底盘圆边不再有棱角。</summary>
-            public const int DiscSegments = 24;
+            /// <summary>盘面、白边和柔光沿用同分段数；放大不增加顶点数。</summary>
+            public const int DiscSegments = 48;
+
+            /// <summary>可见最长边（世界单位），不含图集透明边；基线 26.4 × 2。独立于底盘直径。</summary>
+            public const float IconVisibleLong = 26.4f * 2f;
+
+            /// <summary>旧磁铁按可见高度 26.4 标定、宽高比为 138/119；最长边翻倍约 61.2，保留新图自身比例。</summary>
+            public const float MagnetIconVisibleLong = IconVisibleLong * 138f / 119f;
+
+            /// <summary>图集缺失时的类型色色点绝对半径；保留旧盘半径 24 × 0.34 = 8.16，随盘变化不放大。</summary>
+            public const float FallbackDotRadius = 8.16f;
         }
 
         // ------------------------------------------------------------------
@@ -821,6 +1272,218 @@ namespace PoseSnake.Presentation
             /// 超采样倍率上限（防手滑写 4.0 把显存打爆：2.0 的缓冲已经是 2160p / 33MB）。
             /// </summary>
             public const float SuperSampleScaleMax = 2f;
+        }
+
+        // ------------------------------------------------------------------
+        // 帧率 / 帧预算 / 自适应降级（30 → 60 帧改造）
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 目标帧率与自适应降级的**唯一数值表**：GameBootstrap（锁帧）与 GameLoop.PerfGovernor（降档）
+        /// 都只读这里，业务代码里不写 60 / 18 / 13 / 33 / 26 这类字面量。
+        /// 为什么要显式设置帧率：真机（Android）**不设 Application.targetFrameRate 时引擎默认锁 30** ——
+        /// 性能面板上读到的就是 `30 FPS (30~30) 33.4 ms ·vsync`，看着像被 vsync 钉住，
+        /// 实际是引擎的默认上限，与渲染负载无关。设备 HDMI 只输出 1920×1080@60，所以目标就是 60
+        /// （不是 120 / -1：超了设备不显示，只是空转耗电）。
+        /// **双人（2P）不改锁帧、也不锁 30**：用户口径是「双人帧数在 30~60 之间即可」，锁 30 会把 40~50 帧的
+        /// 余量也砍掉；2P 只在真的掉到 30 帧以下时才降画质（见 <see cref="BadP95Ms2P"/>）。
+        /// </summary>
+        public static class Perf
+        {
+            /// <summary>目标帧率：60（设备只输出 1080p60）。2P 也不改这个数 —— 只放宽降档阈值，不锁 30。</summary>
+            public const int TargetFrameRate = 60;
+
+            /// <summary>vsync 次数：0 = 完全交给 targetFrameRate 控（移动端 vSyncCount 本来就不生效）。</summary>
+            public const int VSyncCount = 0;
+
+            /// <summary>
+            /// 编辑器里是否解除帧率上限：编辑器 Game 视图不是真机，锁 60 时帧时间恒为 16.7ms，
+            /// 读不出"还剩多少余量"；不锁帧（-1）才能量到 CPU 主线程的真实成本。真机永远按
+            /// <see cref="TargetFrameRate"/> 锁 60。要复现真机的锁帧行为，把这里改成 false。
+            /// </summary>
+            public const bool EditorUncapped = true;
+
+            /// <summary>60 帧的每帧预算（ms）：一帧必须在 16.6ms 内做完，否则就是掉帧。**1P 的达标线**。</summary>
+            public const float BudgetMs = 16.6f;
+
+            /// <summary>降级判定窗口（帧）：120 帧 = 60fps 下 2 秒（2P 跑 30~50fps 时约 3 秒）。窗口不满时不做任何判定。</summary>
+            public const int WindowFrames = 120;
+
+            /// <summary>**1P 降档阈值**：窗口 p95 &gt; 18ms 视为超预算（连续 <see cref="BadFramesToDegrade"/> 帧 → 降一级）。</summary>
+            public const float BadP95Ms = 18f;
+
+            /// <summary>**1P 回升阈值**：窗口 p95 &lt; 13ms 才有资格升一级（连续 <see cref="GoodFramesToUpgrade"/> 帧）。</summary>
+            public const float GoodP95Ms = 13f;
+
+            /// <summary>
+            /// **2P 降档阈值：33ms = 30fps 底线**。2P 只在持续掉到 30 帧以下时才牺牲画质，不再为追 60 而降档。
+            /// 依据（真机 logcat，双人）：帧时间稳定在 19.4~20.8ms（≈30~50fps），分段 CPU 只有
+            /// Flow 0.10 + World 0.50 + Render 5.3（最大 12~17）+ UI 0.7 ≈ **6.6ms**，剩下 ~13ms 全在
+            /// GPU / Present（填充率不够）。降档减的是 Mesh 顶点与光晕 overdraw 的 CPU 提交成本，**填不动 GPU** ——
+            /// 旧 18ms 阈值下 2P 会一路降到 L2 还降不下来（实测 L2 仍 19ms+），纯掉画质。
+            /// 用户口径：**双人只要 30~60 帧即可**，不需要为 60 帧牺牲画质。
+            /// **判定口径 = 2P 窗口平均帧时间（不是 p95）**：真机帧时间被 vsync 量化成 16.67 / 33.33 / 50ms，
+            /// 实测一行就是 `帧时间 20.16/33.33/50.00`（平均/p95/最大）—— p95 长期钉在 33.33，把"平均 20ms
+            /// （50fps）的正常态"和"真 30fps"读成同一个值（按 33/26 的 p95 判定会让 2P 卡在 L2 永远不回升）；
+            /// 平均分得开，而且用户口径的 19.4~20.8ms 本身就是平均。常量名沿用任务口径。
+            /// </summary>
+            public const float BadP95Ms2P = 33f;
+
+            /// <summary>
+            /// **2P 回升阈值：26ms ≈ 38fps**（与 33 之间有 7ms 回差，不会在 30fps 边界上反复切档）。
+            /// 同样按窗口**平均**帧时间比：实测平均 19.9~20.2ms 远低于它 ⇒ 已经在 L2 的 2P 会话会连续
+            /// <see cref="GoodFramesToUpgrade"/> 帧后回升到 L0（满画质），且 20ms &lt; 33ms 不会再降回去。
+            /// </summary>
+            public const float GoodP95Ms2P = 26f;
+
+            /// <summary>降一级所需的连续帧数（30 帧 ≈ 0.5s）。</summary>
+            public const int BadFramesToDegrade = 30;
+
+            /// <summary>升一级所需的连续帧数（120 帧 ≈ 2s）。18/13（2P 33/26）之间是回差，不会在阈值上抖动。</summary>
+            public const int GoodFramesToUpgrade = 120;
+
+            /// <summary>切档后的静默帧数（30 帧 ≈ 0.5s）：切档当帧的尖峰不许再触发反向判定。</summary>
+            public const int SwitchCooldownFrames = 30;
+
+            /// <summary>窗口统计日志的周期（秒）：每 10s 打一行 `[Perf] 窗口 …`（平均 / p95 / 最大 + 分段耗时）。</summary>
+            public const float WindowLogSec = 10f;
+        }
+
+        /// <summary>
+        /// 调试叠加层「显示碰撞盒」（设置面板的开关，状态见 <see cref="HitboxDebug"/>）的绘制口径。
+        /// 形状照**真实判定**：蛇身 = 每节一个圆（半径 = snake.Radius），蛇头 = HeadRadius（1.12 × 身体半径）。
+        /// 关着时渲染层在入口直接 return —— 这里的所有常量都不参与任何玩法判定。
+        /// </summary>
+        public static class Hitbox
+        {
+            /// <summary>描边线宽 1.5（世界单位 = 参考像素；1080 高时正好 1.5px）。</summary>
+            public const float LineWidth = 1.5f;
+
+            /// <summary>蛇头那圈略粗一点（2px），一眼区分头 / 身。</summary>
+            public const float HeadLineWidth = 2f;
+
+            /// <summary>全帧圆圈预算：超过就自动隔节画（512 圈 ≈ 1.8 万顶点，约占主网格的 5%）。</summary>
+            public const int MaxCircles = 512;
+
+            /// <summary>圆圈分段数下限 / 上限（按半径自适应，22 半径取 16 段看不出棱角）。</summary>
+            public const int MinSegments = 10;
+            public const int MaxSegments = 20;
+
+            /// <summary>帧内耗时占比超过它（15%）就自动提高隔节步长，并打一行日志。</summary>
+            public const float FrameShareLimit = 0.15f;
+
+            /// <summary>观测窗口（秒）：占比 / 耗时连续超过阈值这么久才降采样，避免一帧抖动就降。</summary>
+            public const float SlowWindowSec = 1f;
+
+            /// <summary>最大隔节步长（每 4 节一个圆；再大就只剩几个圈，没有参考价值）。</summary>
+            public const int MaxStep = 4;
+        }
+
+        /// <summary>
+        /// 运行期画质档：**自适应降级的唯一出口**。渲染路径只读这里的静态字段，不直接读
+        /// <see cref="Snake.GlowLayers"/> 这类编译期常量 —— 否则运行时根本降不了档。
+        /// 档位（触发阈值见 <see cref="Perf"/>）：
+        ///   · L0 = 4 层光晕 + 1px 羽化（默认，与改前逐像素一致）；
+        ///   · L1 = 2 层光晕（光晕的顶点 / overdraw 减半；剖面仍单调递减，见下面 GlowWidth2 的注释）；
+        ///   · L2 = 2 层光晕 + 蛇身羽化关（只剩硬边，只在持续掉帧时出现）。
+        /// 剪影（Silhouette）已封存，不参与降级；食物粒子 / 闪光归 Fx.cs（不在本轮可改范围）。
+        /// 结算页（ResultStage）自己按常量画 4 层光晕 —— 那里是静态演出，不吃局内帧预算，故意不跟着降。
+        /// </summary>
+        public static class RenderQuality
+        {
+            /// <summary>最低档（2 = 光晕 2 层 + 羽化关）。</summary>
+            public const int MaxLevel = 2;
+
+            /// <summary>
+            /// L1 的两层半宽比例（占 GlowExtra/2 = 15 的比例，外 → 内）：100% / 34%。
+            /// 只留内外两条时，中间 9.9 单位靠**内层的宽羽化**补成斜坡（见 _glowFeather2），
+            /// 于是剖面仍是"内缘 13% → 外缘 0"的单调下降，没有平台、没有刀切边；
+            /// 代价是外半段（r+15 ~ r+11.7 以外）亮度只有 L0 的一半 —— 掉帧时的应急观感。
+            /// </summary>
+            private static readonly float[] GlowWidth2 = { 1f, 0.34f };
+
+            /// <summary>L1 两层的合成 α（外 → 内）：0.065 / 0.13（L0 的 4 层里取外、内两条的累计值）。</summary>
+            private static readonly float[] GlowComposite2 = { 0.065f, 0.13f };
+
+            private static readonly float[] GlowFeather4;
+            private static readonly float[] GlowFeather2;
+
+            private static int _level;
+            private static int _glowLayers;
+            private static float[] _glowWidth;
+            private static float[] _glowComposite;
+            private static float[] _glowFeather;
+            private static float _edgeFeather;
+
+            static RenderQuality()
+            {
+                GlowFeather4 = new float[Snake.GlowLayers];
+                for (int i = 0; i < GlowFeather4.Length; i++) GlowFeather4[i] = Snake.GlowFeatherPx;
+                // 内层羽化 = 两层之间的半宽差（15 × (1 − 0.34) = 9.9）：过渡带首尾相接，不留等 α 平台。
+                GlowFeather2 = new float[] { Snake.GlowFeatherPx, Snake.GlowExtra * 0.5f * (1f - GlowWidth2[1]) };
+                SetLevel(0);
+            }
+
+            /// <summary>当前档位（0 / 1 / 2）。</summary>
+            public static int Level
+            {
+                get { return _level; }
+            }
+
+            /// <summary>当前档位的中文名（日志 / 性能面板用）。</summary>
+            public static string LevelName
+            {
+                get
+                {
+                    if (_level <= 0) return "L0 光晕4层+羽化";
+                    if (_level == 1) return "L1 光晕2层";
+                    return "L2 光晕2层+羽化关";
+                }
+            }
+
+            /// <summary>当前光晕层数（L0 = 4 / L1、L2 = 2）。</summary>
+            public static int GlowLayers
+            {
+                get { return _glowLayers; }
+            }
+
+            /// <summary>当前光晕各层半宽比例（外 → 内）。</summary>
+            public static float[] GlowWidth
+            {
+                get { return _glowWidth; }
+            }
+
+            /// <summary>当前光晕各层的累计合成 α（外 → 内）。</summary>
+            public static float[] GlowComposite
+            {
+                get { return _glowComposite; }
+            }
+
+            /// <summary>当前光晕各层外缘的羽化宽度（世界单位；0 = 硬边）。</summary>
+            public static float[] GlowFeather
+            {
+                get { return _glowFeather; }
+            }
+
+            /// <summary>蛇身 / 墨层条带外缘的羽化宽度（世界单位；L2 = 0 = 只剩硬边）。</summary>
+            public static float EdgeFeather
+            {
+                get { return _edgeFeather; }
+            }
+
+            /// <summary>切档（幂等；超出 0..MaxLevel 自动夹取）。只改静态字段，下一帧渲染立即生效。</summary>
+            public static void SetLevel(int level)
+            {
+                if (level < 0) level = 0;
+                if (level > MaxLevel) level = MaxLevel;
+                _level = level;
+                bool twoLayers = level >= 1;
+                _glowLayers = twoLayers ? 2 : Snake.GlowLayers;
+                _glowWidth = twoLayers ? GlowWidth2 : Snake.GlowLayerWidth;
+                _glowComposite = twoLayers ? GlowComposite2 : Snake.GlowLayerComposite;
+                _glowFeather = twoLayers ? GlowFeather2 : GlowFeather4;
+                _edgeFeather = level >= 2 ? 0f : Snake.EdgeFeatherPx;
+            }
         }
     }
 }

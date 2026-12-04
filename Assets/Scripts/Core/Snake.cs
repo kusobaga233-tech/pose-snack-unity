@@ -5,7 +5,7 @@ using PoseSnake.Config;
 namespace PoseSnake.Core
 {
     /// <summary>
-    /// M1 · 蛇实体：玩家与 AI 共用的唯一物理实现（跟随链身体 / 受限角速度转向 / 越大越慢 / 冻结与增益计时）。
+    /// M1 · 蛇实体：玩家与 AI 共用的唯一物理实现（跟随链身体 / 曲率上限转向（最小转弯半径） / 越大越慢 / 冻结与增益计时）。
     /// 玩法职责：吃下 ControlInput 后推进一条蛇的朝向与位置，并对外暴露半径、朝向、本帧转角这些判定量；
     /// 判定生死（墙 / 自撞 / 头撞头 / 撞身）在 CollisionRules，奖励与散落食物在世界层 —— 本类只管"这条蛇怎么动"。
     /// 纯 C# 类，不继承 MonoBehaviour：Update / Reset / Kill 与 Unity 消息同名，挂在组件上会被编辑器按消息派发。
@@ -19,7 +19,7 @@ namespace PoseSnake.Core
         private readonly bool _isPlayer;
         private readonly int _playerIndex;
 
-        /// <summary>个体转向能力倍率（AI 的 0.62~0.96 技能值；玩家恒为 1），只乘在转向角速度上。</summary>
+        /// <summary>个体转向能力倍率（AI 的 0.62~0.96 技能值；玩家恒为 1）：等价于把最小转弯半径除以它（越大越灵活）。</summary>
         private readonly float _turnMul;
 
         /// <summary>个体速度浮动（AI 的 1±10%；玩家恒为 1），只乘在基准速度上，不改「越大越慢」曲线。</summary>
@@ -37,8 +37,32 @@ namespace PoseSnake.Core
         /// <summary>身体节点：0 = 头，末尾 = 尾。每节被前一节拖着走，只在被拉长时拉回。</summary>
         private readonly List<Vector2> _body = new List<Vector2>();
 
-        /// <summary>亮度脉冲，与 _body 同长：世界层写头部，每帧指数衰减并向尾部传递（纯表现，不参与判定）。</summary>
+        /// <summary>
+        /// 亮度脉冲（扫光），与 _body 同长：世界层在吃到 / 吞并时写一次触发（SetHeadPulse），
+        /// 之后每帧按"波前从头推进到尾 + 短拖尾"重算每一节的值（纯表现，不参与判定）。
+        /// 旧实现是"整体乘 exp(-4.5dt) 衰减 + 每帧只往尾传一节"：传递速度跟着帧率走
+        /// （240fps 下 ≈240 节/秒，17 节的身体 0.07 秒就整条亮完），峰值还按 0.853^idx 衰减，
+        /// 视觉上只是一下闪，读不出"从头扫到尾"。
+        /// </summary>
         private readonly List<float> _pulse = new List<float>();
+
+        /// <summary>扫光波前已经走了多少秒（&lt; 0 = 当前没有扫光在播）。</summary>
+        private float _pulseAge = -1f;
+
+        /// <summary>本次扫光"波前从 idx=0 走到 idx=n-1"的总时长（秒；触发时按节数自适应，与帧率无关）。</summary>
+        private float _pulseDur = 0.45f;
+
+        /// <summary>本次扫光的拖尾长度（节）：波前后方线性衰减到 0 的节数。</summary>
+        private float _pulseTrail = 6f;
+
+        /// <summary>本次扫光的峰值倍率：普通食物 1、金果 1.4、吞并 / 击杀 1.25。</summary>
+        private float _pulseAmp = 1f;
+
+        /// <summary>头部张嘴脉冲（原型 pulse[0]）：吃到 1.3 / 吞并 1.5，按 4.5/秒指数衰减。</summary>
+        private float _headChomp;
+
+        /// <summary>上一次脉冲之后长了几节（含小数；金果一次 +3 节，是"这是金果"最可靠的表现层信号）。</summary>
+        private float _growSincePulse;
 
         /// <summary>小数成长累积器：不足一节的加成先攒着，攒满才追加身体（AI 领跑压制用）。</summary>
         private float _growthCarry;
@@ -64,8 +88,7 @@ namespace PoseSnake.Core
         private float _respawnLeft;
         private float _freezeLeft;
         private float _immuneLeft;
-        private float _boostLeft;
-        private float _magnetLeft;
+        private readonly float[] _buffLeft = new float[GameConfig.Powerups.TypeCount];
 
         private int _peakLength;
 
@@ -133,8 +156,15 @@ namespace PoseSnake.Core
 
         public float Heading { get { return _heading; } }
 
-        /// <summary>视觉与判定共用的唯一半径：直接问 GameConfig.SnakeRadius，不许缓存后再自行加减。</summary>
-        public float Radius { get { return GameConfig.SnakeRadius(_body.Count); } }
+        /// <summary>视觉与判定共用的唯一半径：基础体型乘轻身倍率，所有消费者统一读这里。</summary>
+        public float Radius
+        {
+            get
+            {
+                float radius = GameConfig.SnakeRadius(_body.Count);
+                return HasBuff(PowerupType.LightBody) ? radius * GameConfig.Powerups.LightBody.RadiusMul : radius;
+            }
+        }
 
         public float TurnAmount { get { return _turnAmount; } }
 
@@ -144,8 +174,29 @@ namespace PoseSnake.Core
         // 本局统计（世界层结算；PeakLength 只增不减，死亡清空身体也不影响它）
         // ------------------------------------------------------------------
         public int Kills { get; set; }
+
+        /// <summary>
+        /// 本局正面吞并次数：只有「头撞头 + 长短分明」这一种（长的吃掉短的）才算，与 <see cref="Kills"/>
+        /// 的「全部击杀」**分开记** —— 侧撞、围杀让对手死得再多也只加 Kills，不加这里。
+        /// 名次裁决的第三级只读它（飞书 3.4 / 3.7），所以它必须只随吞并事件 +1。
+        /// 只在 Snake 上而不在 ISnake 上：ISnake 是 AI 侧只认的只读契约，这份统计只服务世界层裁决 / 展示。
+        /// </summary>
+        public int Swallows { get; set; }
         public int Deaths { get; set; }
         public int FoodEaten { get; set; }
+
+        /// <summary>
+        /// 本局"伸手保持高速"的累计秒数（大魔王计分读数，见 <see cref="DemonScore.HighSpeedDistN"/>）：
+        /// 世界层每帧判一次——玩家蛇这一帧的 distN ≥ 0.75 就 <c>+= dt</c>；死亡 / 键盘源 / AI 都不累加。
+        /// 只服务计分，**不参与任何判定**；每局由 <see cref="GameWorld.Reset"/> 归零（复活不归零）。
+        /// </summary>
+        public float HighSpeedSec { get; set; }
+
+        /// <summary>
+        /// 本局拾取道具数量（大魔王计分读数）：<see cref="GameWorld"/> 的拾取分支自增，吃豆不算。
+        /// 只服务计分，不参与任何判定；每局由 <see cref="GameWorld.Reset"/> 归零。
+        /// </summary>
+        public int Pickups { get; set; }
 
         // ------------------------------------------------------------------
         // 本类额外公开的只读量（ISnake 已冻结，这些只服务表现层 / 调试，不参与判定）
@@ -178,21 +229,28 @@ namespace PoseSnake.Core
         // 墙
         // ------------------------------------------------------------------
 
-        /// <summary>头部是否撞墙：世界边界内缩 GameConfig.Snake.WallPad（10）。</summary>
+        /// <summary>
+        /// 头部是否撞墙：判定线 = GameConfig.Snake.WallPad + 头视觉半径（1.12r，见 CollisionRules.WallMargin）——
+        /// 头的**边缘**贴到墙面就算撞墙；边界本身（≤）算撞，"恰好到线"即死。
+        /// </summary>
         public bool HitWall()
         {
             if (_body.Count == 0) return false;
-            float pad = GameConfig.Snake.WallPad;
+            float pad = CollisionRules.WallMargin(this);
             Vector2 h = _body[0];
-            return h.x < pad || h.x > GameConfig.World.Width - pad
-                || h.y < pad || h.y > GameConfig.World.Height - pad;
+            return h.x <= pad || h.x >= GameConfig.World.Width - pad
+                || h.y <= pad || h.y >= GameConfig.World.Height - pad;
         }
 
-        /// <summary>把头部夹回世界内，用于死亡瞬间的收束（尸体、飘字、相机都停在一个合法位置）。</summary>
+        /// <summary>
+        /// 把头部夹回世界内，用于死亡瞬间的收束（尸体、飘字、相机都停在一个合法位置）与「撞墙免死」的贴墙。
+        /// 夹的仍是 CollisionRules.WallMargin 那条判定线（WallPad + 1.12r），所以头正好停在"边缘贴住墙面"，
+        /// 不会像以前那样半个头埋进墙体。
+        /// </summary>
         public void ClampToWorld()
         {
             if (_body.Count == 0) return;
-            float pad = GameConfig.Snake.WallPad;
+            float pad = CollisionRules.WallMargin(this);
             Vector2 h = _body[0];
             h.x = Mathf.Clamp(h.x, pad, GameConfig.World.Width - pad);
             h.y = Mathf.Clamp(h.y, pad, GameConfig.World.Height - pad);
@@ -204,7 +262,13 @@ namespace PoseSnake.Core
         // 自撞（M1 交付项；判定式只存在一份，见 CollisionRules.HitSelf）
         // ------------------------------------------------------------------
 
-        /// <summary>按自身身份取规则的自撞判定：玩家 skip 9 / 0.62，AI skip 12 / 0.45。</summary>
+        /// <summary>
+        /// 按自身身份取规则的自撞判定（现行口径，别再写旧常数 9/0.62、12/0.45）：
+        ///   · 判定半径 = 当前身体半径 × GameConfig.Collide.HitTolerance(0.95)，玩家与 AI 同一个值；
+        ///   · **玩家与 AI 自撞均免死**：判到只填重叠诊断（GameWorld.ReportSelfHits 的 [SelfHit] 行），
+        ///     不 Kill、不产事件、不记死亡、不改长度；
+        ///   · GameConfig.Ai.SelfHit.Skip 只控制"从第几节起扫"（玩家 9 / AI 12），与半径、生死都无关。
+        /// </summary>
         public bool HitSelf()
         {
             return CollisionRules.HitSelf(this);
@@ -238,6 +302,8 @@ namespace PoseSnake.Core
                 _pulse.Add(0f);
             }
             if (_body.Count > _peakLength) _peakLength = _body.Count;
+            // 扫光记账：EatOne 先 Grow 再 SetHeadPulse，所以这次脉冲对应"刚长了多少节"
+            _growSincePulse += n;
         }
 
         /// <summary>小数成长：攒够整节才真正追加身体节点（避免"吃了却没长"的断裂感）。</summary>
@@ -246,9 +312,15 @@ namespace PoseSnake.Core
             if (!(amount > 0f)) return;
             _growthCarry += amount;
             int whole = (int)Mathf.Floor(_growthCarry);
-            if (whole <= 0) return;
+            if (whole <= 0)
+            {
+                // 不足一节：脉冲记账按本次真实增量（金果对 AI 是 1.8 节左右，不能只看整节）
+                _growSincePulse += amount;
+                return;
+            }
             _growthCarry -= whole;
-            Grow(whole);
+            Grow(whole);                        // 内部记账 += whole
+            _growSincePulse += amount - whole;  // 补上小数部分 ⇒ 总增量恰好 = amount
         }
 
         /// <summary>
@@ -280,6 +352,12 @@ namespace PoseSnake.Core
             _body.Clear();
             _pulse.Clear();
             _growthCarry = 0f;
+            _growSincePulse = 0f;
+            _pulseAge = -1f;
+            _pulseDur = 0.45f;
+            _pulseTrail = SweepTrailSegs;
+            _pulseAmp = SweepAmpFood;
+            _headChomp = 0f;
 
             int n = segments < 1 ? 1 : segments;
             float segDist = GameConfig.Snake.SegDist;
@@ -315,8 +393,12 @@ namespace PoseSnake.Core
             if (!_alive) return;
             if (_body.Count > 0) _lastHead = _body[0];
             _alive = false;
+            ClearBuffs();
             _body.Clear();
             _pulse.Clear();
+            _pulseAge = -1f;
+            _headChomp = 0f;
+            _growSincePulse = 0f;
             _turnAmount = 0f;
             _freezeLeft = 0f;
             _respawnLeft = respawnDelaySec > 0f ? respawnDelaySec : 0f;
@@ -357,8 +439,8 @@ namespace PoseSnake.Core
             if (_respawnLeft > 0f) _respawnLeft = Mathf.Max(0f, _respawnLeft - realDt);
             if (_freezeLeft > 0f) _freezeLeft = Mathf.Max(0f, _freezeLeft - realDt);
             if (_immuneLeft > 0f) _immuneLeft = Mathf.Max(0f, _immuneLeft - realDt);
-            if (_boostLeft > 0f) _boostLeft = Mathf.Max(0f, _boostLeft - realDt);
-            if (_magnetLeft > 0f) _magnetLeft = Mathf.Max(0f, _magnetLeft - realDt);
+            for (int i = 0; i < _buffLeft.Length; i++)
+                if (_buffLeft[i] > 0f) _buffLeft[i] = Mathf.Max(0f, _buffLeft[i] - realDt);
         }
 
         // ------------------------------------------------------------------
@@ -372,33 +454,21 @@ namespace PoseSnake.Core
 
         public float BuffLeft(PowerupType type)
         {
-            switch (type)
-            {
-                case PowerupType.Boost: return _boostLeft;
-                case PowerupType.Magnet: return _magnetLeft;
-                default: return 0f;
-            }
+            int i = (int)type;
+            return i >= 0 && i < _buffLeft.Length ? _buffLeft[i] : 0f;
         }
 
-        /// <summary>同类不叠乘倍率，只把时长刷新到满（剩余 3 秒时再吃加速 → 回到 5 秒）。</summary>
+        /// <summary>Same type refreshes to the longer duration. Types are independent.</summary>
         public void ApplyBuff(PowerupType type, float seconds)
         {
-            if (!(seconds > 0f)) return;
-            switch (type)
-            {
-                case PowerupType.Boost:
-                    if (seconds > _boostLeft) _boostLeft = seconds;
-                    break;
-                case PowerupType.Magnet:
-                    if (seconds > _magnetLeft) _magnetLeft = seconds;
-                    break;
-            }
+            int i = (int)type;
+            if (!_alive || i < 0 || i >= _buffLeft.Length || float.IsInfinity(seconds)) return;
+            if (seconds > _buffLeft[i]) _buffLeft[i] = seconds;
         }
 
         public void ClearBuffs()
         {
-            _boostLeft = 0f;
-            _magnetLeft = 0f;
+            System.Array.Clear(_buffLeft, 0, _buffLeft.Length);
         }
 
         // ------------------------------------------------------------------
@@ -406,7 +476,7 @@ namespace PoseSnake.Core
         // ------------------------------------------------------------------
 
         /// <summary>
-        /// 一帧运动：体感倍率 → 速度重算 → 冻结分支 → 转向限速 → 前进 → 身体跟随链 → 摆动相位与脉冲衰减。
+        /// 一帧运动：体感倍率 → 速度重算 → 冻结分支 → 转向（曲率上限，必要时拆子步）→ 前进 → 身体跟随链 → 摆动相位与脉冲衰减。
         /// 顺序不能换：转向必须在前进之前（否则方向晚一帧），身体跟随链必须在前进之后（否则头被自己拽住）。
         /// </summary>
         public void Update(float dt, ControlInput control, Tuning tuning)
@@ -432,62 +502,142 @@ namespace PoseSnake.Core
 
             _turnAmount = 0f;
 
-            if (control.HasValue)
-            {
-                // ---- 4. 转向：目标角 + AI 航线摆动，以受限角速度追过去 ----
-                // 玩家的 Wobble 恒为 0，所以玩家的位移方向只由"手腕相对圆心的角度"决定。
-                float targetAngle = control.AngleRad + control.Wobble;
-                float diff = MathUtil.NormAngle(targetAngle - _heading);
-
-                // TurnEase 只由 AI 提供（难度 / 风格的转向倍率），玩家恒为 1
-                float rate = tuning.TurnRate * control.TurnEase * _turnMul;
-                // 大角度掉头给补偿：diff 越大补偿越多，最多 ReverseBoost(1.35) 倍
-                float reverse = 1f + (Mathf.Abs(diff) / Mathf.PI) * (GameConfig.Turn.ReverseBoost - 1f);
-                float maxTurn = rate * reverse * dt;
-                float turned = MathUtil.Clamp(diff, -maxTurn, maxTurn);
-                _heading = MathUtil.NormAngle(_heading + turned);
-                // 本帧实际转角：蛇身视觉摆动的唯一驱动量（没转就是 0，直行只留呼吸感）
-                _turnAmount = Mathf.Abs(turned);
-            }
-
             if (_body.Count == 0) return;
 
-            // ---- 5. 前进 ----
+            // ---- 4+5. 转向与前进：曲率上限（最小转弯半径）+ 大转角子步 ----
+            // 转向必须在前进之前（否则方向晚一帧）。子步解决"一帧转一次再直行"在满舵时画出的多边形：
+            // 一帧转角 Δθ 超过 Turn.MaxStepAngle 就拆成 k 步，每步转 Δθ/k、走进 v·dt/k，轨迹于是落回同一个圆。
             Vector2 head = _body[0];
-            head.x += Mathf.Cos(_heading) * _speed * dt;
-            head.y += Mathf.Sin(_heading) * _speed * dt;
-            _body[0] = head;
+            float targetAngle = 0f;
+            float omega = 0f;          // 本帧角速度上限（弧度/秒）
+            int subSteps = 1;
+            float subDt = dt;
 
-            // ---- 6. 身体跟随链：每节被前一节拖着走，只在被拉长时拉回 ----
-            // 不主动压缩、不做弹簧：头一动，后面几节的间距才超长，于是只拉不推，形成自然拖拽。
-            float segDist = GameConfig.Snake.SegDist;
-            for (int i = 1; i < _body.Count; i++)
+            if (control.HasValue)
             {
-                Vector2 prev = _body[i - 1];
-                Vector2 cur = _body[i];
-                float dx = cur.x - prev.x;
-                float dy = cur.y - prev.y;
-                float d = Mathf.Sqrt(dx * dx + dy * dy);
-                if (d < 1e-6f)
+                // 玩家的 Wobble 恒为 0，所以玩家的位移方向只由"手腕相对圆心的角度"决定。
+                targetAngle = control.AngleRad + control.Wobble;
+
+                // 曲率上限是硬上限：不再乘旧版的固定角速度 Rate / 掉头补偿 ReverseBoost ——
+                // 任何"角度差越大转得越快"的补偿都会让最小半径随目标角度变小，这里只认 MinRadiusMul。
+                // 半径 = 基准身体半径 × MinRadiusMul ÷ 个体转向倍率（_turnMul 越大 ⇒ 半径越小 = 越灵活）；
+                // ω = 速度 / 半径：与速度成正比，所以满舵轨迹半径恒定，不再随体感倍率 / 长度 / 加速道具变化。
+                // TurnEase 只由 AI 提供（难度 / 风格的转向倍率，玩家恒为 1），等价于"把半径除以它"。
+                float radius = GameConfig.TurnRadius(tuning.MinRadiusMul) / _turnMul;
+                if (HasBuff(PowerupType.SharpTurn)) radius *= GameConfig.Powerups.SharpTurn.TurnRadiusMul;
+                omega = _speed / radius * control.TurnEase;
+
+                // 本帧真正要转的角度（未拆分）= min(目标差, 上限)
+                float diff = MathUtil.NormAngle(targetAngle - _heading);
+                float deltaFrame = Mathf.Min(Mathf.Abs(diff), omega * dt);
+                if (deltaFrame > GameConfig.Turn.MaxStepAngle)
                 {
-                    // 与原型一致：两节完全重合时按 +x 处理，避免除零把节点甩到 NaN
-                    dx = 1f;
-                    dy = 0f;
-                    d = 1f;
-                }
-                if (d > segDist)
-                {
-                    float k = segDist / d;
-                    _body[i] = new Vector2(prev.x + dx * k, prev.y + dy * k);
+                    subSteps = Mathf.CeilToInt(deltaFrame / GameConfig.Turn.MaxStepAngle);
+                    if (subSteps < 1) subSteps = 1;
+                    subDt = dt / subSteps;
                 }
             }
+
+            float turned = 0f;
+            for (int step = 0; step < subSteps; step++)
+            {
+                if (control.HasValue)
+                {
+                    float diff = MathUtil.NormAngle(targetAngle - _heading);
+                    float stepMax = omega * subDt;
+                    float stepTurn = MathUtil.Clamp(diff, -stepMax, stepMax);
+                    _heading = MathUtil.NormAngle(_heading + stepTurn);
+                    turned += Mathf.Abs(stepTurn);
+                }
+                head.x += Mathf.Cos(_heading) * _speed * subDt;
+                head.y += Mathf.Sin(_heading) * _speed * subDt;
+            }
+
+            _body[0] = head;
+            // 本帧实际转过的总角度：蛇身视觉摆动的唯一驱动量（没转就是 0，直行只留呼吸感）。
+            // 与拆分前同口径（整帧转角之和）；数值本身跟着曲率上限变小（满舵每帧转得更少），
+            // 所以 SnakePath 的摆幅/相位推进都比旧版小一档，若要回到原来的扭动感改 PresConst 的增益即可。
+            _turnAmount = turned;
+
+            // ---- 6. 身体跟随链：每节被前一节拖着走，只在被拉长时拉回 ----
+            FollowBody();
 
             // ---- 7. 摆动相位（转角越大推进越快）+ 亮度脉冲衰减 ----
             _wavePhase += (2.0f + Mathf.Min(3f, _turnAmount * 12f)) * dt;
-            DecayPulse(dt);
+            AdvancePulse(dt);
 
             // ---- 8. 峰值长度：兜底刷新，死亡清空身体也不回退 ----
             if (_body.Count > _peakLength) _peakLength = _body.Count;
+        }
+
+        private void FollowBody()
+        {
+            for (int i = 1; i < _body.Count; i++)
+                _body[i] = FollowSegment(_body[i - 1], _body[i]);
+        }
+
+        private static Vector2 FollowSegment(Vector2 prev, Vector2 cur)
+        {
+            float dx = cur.x - prev.x;
+            float dy = cur.y - prev.y;
+            float d = Mathf.Sqrt(dx * dx + dy * dy);
+            if (d < 1e-6f) { dx = 1f; dy = 0f; d = 1f; }
+            float segDist = GameConfig.Snake.SegDist;
+            if (d <= segDist) return cur;
+            float k = segDist / d;
+            return new Vector2(prev.x + dx * k, prev.y + dy * k);
+        }
+
+        /// <summary>External push only: no steering change, unsafe extra movement is dropped.</summary>
+        internal void TryRepulsionMove(Vector2 delta, IReadOnlyList<Snake> snakes)
+        {
+            if (!Alive || Frozen || HitWall()) return;
+            Vector2 start = Head;
+            // HitWall treats exact equality as a hit. Leave a tiny gap so the force never kills at the clamp.
+            float pad = CollisionRules.WallMargin(this) + 0.01f;
+            Vector2 end = new Vector2(Mathf.Clamp(start.x + delta.x, pad, GameConfig.World.Width - pad),
+                Mathf.Clamp(start.y + delta.y, pad, GameConfig.World.Height - pad));
+            if (MathUtil.Dist2(start.x, start.y, end.x, end.y) < 1e-8f) return;
+
+            for (int i = 0; i < snakes.Count; i++)
+            {
+                Snake other = snakes[i];
+                if (other == this || !other.Alive) continue;
+                Vector2 oh = other.Head;
+                float headR = CollisionRules.HeadOnRadius(this, other);
+                // Leave existing head contacts to baseline collision arbitration (including coincident heads).
+                if (MathUtil.Dist2(start.x, start.y, oh.x, oh.y) <= headR * headR
+                    || EntersCircle(start, end, oh, headR)) return;
+                float bodyR = CollisionRules.BodyHitRadius(this, other);
+                for (int k = CollisionRules.BodyHitSkip; k < other.Length; k++)
+                    if (EntersCircle(start, end, other.GetSegment(k), bodyR)) return;
+
+                // Moving the head can also drag this snake's body into the other snake's head.
+                bodyR = CollisionRules.BodyHitRadius(other, this);
+                Vector2 prev = end;
+                for (int k = 1; k < _body.Count; k++)
+                {
+                    Vector2 cur = _body[k];
+                    Vector2 next = FollowSegment(prev, cur);
+                    if (k >= CollisionRules.BodyHitSkip && EntersCircle(cur, next, oh, bodyR)) return;
+                    prev = next;
+                }
+            }
+            _body[0] = end;
+            FollowBody();
+        }
+
+        private static bool EntersCircle(Vector2 from, Vector2 to, Vector2 center, float radius)
+        {
+            float dx = to.x - from.x, dy = to.y - from.y;
+            float movement2 = dx * dx + dy * dy;
+            if (movement2 < 1e-8f) return false;
+            float x = from.x - center.x, y = from.y - center.y;
+            // For an existing overlap, only movement farther in is unsafe. Moving away can clear it.
+            float t = Mathf.Clamp01(-(x * dx + y * dy) / movement2);
+            if (t <= 0f) return false;
+            float nearX = x + t * dx, nearY = y + t * dy;
+            return nearX * nearX + nearY * nearY <= radius * radius;
         }
 
         /// <summary>
@@ -503,16 +653,110 @@ namespace PoseSnake.Core
             _speed = GameConfig.Snake.BaseSpeed * _speedMul * slow * boost * pose;
         }
 
-        /// <summary>亮度脉冲：整体指数衰减，再从头部向尾部逐节传递（原型同款 4.5 / 0.92 系数）。</summary>
-        private void DecayPulse(float dt)
+        // ------------------------------------------------------------------
+        // 扫光参数（纯表现：只决定 _pulse 的波形，不参与任何判定）
+        // ------------------------------------------------------------------
+
+        /// <summary>扫完整条身体的基础时长（秒/节）：0.018 × 节数，再夹到 [0.35, 0.55] 秒。</summary>
+        private const float SweepSecPerSeg = 0.018f;
+
+        /// <summary>扫光时长下限（秒）：短蛇也至少要看得出"光在走"。</summary>
+        private const float SweepMinSec = 0.35f;
+
+        /// <summary>扫光时长上限（秒）：长蛇扫得更快，保证体感一致（而不是越长越慢）。</summary>
+        private const float SweepMaxSec = 0.55f;
+
+        /// <summary>波前**前方**的爬升宽度（节）：还没扫到的地方提前 3 节起亮，边缘不会是一刀硬边。</summary>
+        private const float SweepLeadSegs = 3f;
+
+        /// <summary>波前**后方**的拖尾长度（节）：亮过之后线性衰减到 0（普通食物）。</summary>
+        private const float SweepTrailSegs = 6f;
+
+        /// <summary>金果拖尾倍率（×1.5）：更亮也拖得更长。</summary>
+        private const float SweepTrailBigMul = 1.5f;
+
+        /// <summary>吞并 / 击杀拖尾倍率（×1.2）：比普通食物长一点，但不抢金果。</summary>
+        private const float SweepTrailKillMul = 1.2f;
+
+        /// <summary>普通食物峰值倍率。</summary>
+        private const float SweepAmpFood = 1f;
+
+        /// <summary>金果峰值倍率（×1.4）。</summary>
+        private const float SweepAmpBig = 1.4f;
+
+        /// <summary>吞并 / 击杀峰值倍率。</summary>
+        private const float SweepAmpKill = 1.25f;
+
+        /// <summary>张嘴脉冲的衰减速度（原型 decayPulse 的 4.5）。</summary>
+        private const float HeadChompDecay = 4.5f;
+
+        /// <summary>
+        /// 一次脉冲前长了 ≥ 1.5 节 ⇒ 吃的是金果。
+        /// 普通食物 +1（AI 折扣后 ≤0.9），金果 +3（AI 折扣后 ≥1.8），两者不会混淆。
+        /// </summary>
+        private const float BigGrowThreshold = 1.5f;
+
+        /// <summary>吞并 / 击杀的脉冲值（1.5）与吃食物（1.3）的分界。</summary>
+        private const float KillPulseThreshold = 1.45f;
+
+        /// <summary>
+        /// 推进扫光：时间驱动、与帧率无关；每帧把波前位置写进 _pulse 供渲染层逐顶点取色。
+        /// 旧实现"每帧只往尾传一节"在 240fps 下 17 节只要 0.07 秒 —— 这正是"看不出扫光、只觉头闪一下"的根因。
+        /// </summary>
+        private void AdvancePulse(float dt)
         {
             int n = _pulse.Count;
             if (n == 0) return;
-            float k = Mathf.Exp(-4.5f * dt);
-            for (int i = 0; i < n; i++) _pulse[i] *= k;
-            for (int i = n - 1; i > 0; i--)
+
+            if (_headChomp > 0.001f) _headChomp *= Mathf.Exp(-HeadChompDecay * dt);
+            else _headChomp = 0f;
+
+            if (_pulseAge < 0f) return;
+
+            _pulseAge += dt;
+            float denom = n > 1 ? n - 1 : 1f;
+            // 拖尾 + 前导都扫出尾巴外才算结束，否则尾端会"亮到一半突然全灭"
+            if (_pulseAge >= _pulseDur * (1f + (_pulseTrail + SweepLeadSegs) / denom))
             {
-                if (_pulse[i - 1] > _pulse[i]) _pulse[i] = _pulse[i - 1] * 0.92f;
+                _pulseAge = -1f;
+                for (int i = 0; i < n; i++) _pulse[i] = 0f;
+                return;
+            }
+            FillPulse();
+        }
+
+        /// <summary>
+        /// 按当前波前位置重算每一节的亮度（0.._pulseAmp）：
+        ///   · 波前 = (n-1) × age/dur，从 idx=0 线性推进到 idx=n-1（全段 0.35~0.55 秒，按长度自适应）；
+        ///   · 波前前方 3 节：smoothstep 爬升 0→1，亮光前沿是软的；
+        ///   · 波前后方 trail 节：线性衰减到 0，形成短拖尾 —— 绝不会整条同时亮。
+        /// 只写已有的 List&lt;float&gt;，不新增数组、不分配。
+        /// </summary>
+        private void FillPulse()
+        {
+            int n = _pulse.Count;
+            if (n == 0) return;
+            if (_pulseAge < 0f)
+            {
+                for (int i = 0; i < n; i++) _pulse[i] = 0f;
+                return;
+            }
+            float denom = n > 1 ? n - 1 : 1f;
+            float front = denom * (_pulseAge / _pulseDur);
+            for (int i = 0; i < n; i++)
+            {
+                float d = front - i;      // > 0 = 已扫过（头侧），< 0 = 还没扫到（尾侧）
+                float v = 0f;
+                if (d >= 0f)
+                {
+                    if (d < _pulseTrail) v = 1f - d / _pulseTrail;
+                }
+                else if (d >= -SweepLeadSegs)
+                {
+                    float t = (d + SweepLeadSegs) / SweepLeadSegs;
+                    v = t * t * (3f - 2f * t);
+                }
+                _pulse[i] = v * _pulseAmp;
             }
         }
 
@@ -520,20 +764,54 @@ namespace PoseSnake.Core
         // 本类额外公开：表现层脉冲与尸体散落采样
         // ------------------------------------------------------------------
 
-        /// <summary>写头部亮度脉冲（吃到食物 1.3、吞并 1.5，与原型同值）；越界 / 已死亡时静默忽略。</summary>
+        /// <summary>
+        /// 触发一次扫光（吃到食物 1.3、吞并 1.5，与原型同值）：记下本次波形参数并立刻算一帧，
+        /// 所以吃到的**那一帧**渲染层就能看到光（不用等到下一帧）。越界 / 已死亡时静默忽略。
+        /// 金果识别：吃之前刚长了 ≥1.5 节（普通 +1、金果 +3）—— 不需要世界层多传一个参数。
+        /// </summary>
         public void SetHeadPulse(float value)
         {
-            if (_pulse.Count == 0) return;
-            _pulse[0] = value;
+            int n = _pulse.Count;
+            if (n == 0) return;
+
+            bool kill = value >= KillPulseThreshold;
+            bool big = !kill && _growSincePulse >= BigGrowThreshold;
+            _growSincePulse = 0f;
+
+            _headChomp = value > 0f ? value : 0f;
+            if (kill)
+            {
+                _pulseAmp = SweepAmpKill;
+                _pulseTrail = SweepTrailSegs * SweepTrailKillMul;
+            }
+            else if (big)
+            {
+                _pulseAmp = SweepAmpBig;
+                _pulseTrail = SweepTrailSegs * SweepTrailBigMul;
+            }
+            else
+            {
+                _pulseAmp = SweepAmpFood;
+                _pulseTrail = SweepTrailSegs;
+            }
+            _pulseDur = Mathf.Clamp(n * SweepSecPerSeg, SweepMinSec, SweepMaxSec);
+            _pulseAge = 0f;
+            FillPulse();
         }
 
-        /// <summary>读第 index 节的亮度脉冲，表现层画高光用。</summary>
+        /// <summary>读第 index 节的亮度脉冲（0..1.4，波前附近最高），表现层逐顶点提亮用。</summary>
         public float GetPulse(int index)
         {
             int n = _pulse.Count;
             if (n == 0 || index < 0 || index >= n) return 0f;
             return _pulse[index];
         }
+
+        /// <summary>头部张嘴脉冲（0..1.5）：吃到 / 吞并后按 4.5/秒衰减，渲染层用它决定嘴张多大。</summary>
+        public float HeadPulse { get { return _headChomp; } }
+
+        /// <summary>当前是否有扫光在播（调试 / 探针用）。</summary>
+        public bool PulseActive { get { return _pulseAge >= 0f; } }
 
         /// <summary>
         /// 死亡散落采样：按"步长 = ceil(节数/上限)"均匀取样，最多 max 个（原型 scatterPositions 同款）。

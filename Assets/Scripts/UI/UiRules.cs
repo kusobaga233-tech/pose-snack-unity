@@ -39,10 +39,9 @@ namespace PoseSnake.UI
             return Clamp01(raiseTimerSec / holdSec);
         }
 
-        /// <summary>是否进入最后 N 秒的告急提示（只在对局中、且没结束时）。</summary>
-        public static bool IsLastCall(bool timed, HudPhase phase, float timeLeftSec, float thresholdSec)
+        /// <summary>是否进入最后 N 秒的告急提示（只在对局中、且没结束时；限时是唯一形态）。</summary>
+        public static bool IsLastCall(HudPhase phase, float timeLeftSec, float thresholdSec)
         {
-            if (!timed) return false;
             if (phase == HudPhase.Finished) return false;
             if (float.IsNaN(timeLeftSec)) return false;
             return timeLeftSec <= thresholdSec;

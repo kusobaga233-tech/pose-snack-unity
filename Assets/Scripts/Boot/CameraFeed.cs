@@ -21,8 +21,8 @@ namespace PoseSnake.Boot
     ///   · 拿不到帧时先等宽限，再给 UI 传 null（回灰色占位），并打一条带 SDK Status 的 warning，绝不静默；
     ///   · 生命周期：<see cref="End"/> / <see cref="Dispose"/> 先把 UI 纹理引用清空，再调
     ///     <c>CameraImage.Stop()</c> 释放 SDK 侧桥接；不销毁 SDK 拥有的纹理。
-    /// 不做：不 ReadPixels、不每帧 new Texture、不自己翻 UV（镜像框已经 scaleX(-1)；真机方向差异见
-    ///     <see cref="LogPresentationContractOnce"/> 的一次性日志）。
+    /// 普通 HUD 不读回像素；Ready 另以低频 16x16 探针验证图像。SDK 纹理由 SDK 持有；方向见
+    /// <see cref="LogPresentationContractOnce"/> 的一次性日志。
     /// </summary>
     internal sealed class CameraFeed : IDisposable
     {
@@ -42,6 +42,96 @@ namespace PoseSnake.Boot
         private const float LostFrameClearSec = 1f;
 
         private readonly UiRoot _ui;
+        private readonly ReadyCameraPixels _pixels = new ReadyCameraPixels();
+        private CameraFrame _lastFrame;
+        private bool _readyPhase;
+        private bool _readyAdvanced;
+        private double _clock;
+        private double _advancedAt = double.NegativeInfinity;
+        internal bool ReadyFresh { get; private set; }
+        internal long ReadyRevision { get { return _pixels.Revision; } }
+        internal string ReadyStatus { get; private set; }
+        internal long ReadyFrameId { get { return ReadyFresh ? _lastFrame.FrameId : -1; } }
+
+        internal void BeginReadyPhase()
+        {
+            _readyPhase = true;
+            InvalidateReady();
+            // Read the phase-boundary cache without treating it as a new frame.
+            var baseline = CameraImageApi.GetFrame();
+            if (baseline.Success && ValidStamp(baseline.Value)) _lastFrame = baseline.Value;
+            PushReadyFrame(default(CameraFrame));
+        }
+
+        internal void EndReadyPhase()
+        {
+            _readyPhase = false;
+            InvalidateReady();
+            PushReadyFrame(default(CameraFrame));
+        }
+
+        private void InvalidateReady()
+        {
+            _readyAdvanced = false;
+            ReadyFresh = false;
+            _advancedAt = double.NegativeInfinity;
+            ReadyStatus = "waiting";
+            _pixels.Reset();
+        }
+
+        private static bool ValidStamp(CameraFrame frame)
+        {
+            return frame.Texture != null && frame.Width > 0 && frame.Height > 0
+                && frame.Texture.width > 0 && frame.Texture.height > 0 && frame.FrameId >= 0
+                && frame.TimestampSec > 0 && !double.IsInfinity(frame.TimestampSec);
+        }
+
+        private void PushReadyFrame(CameraFrame frame)
+        {
+            if (_ui != null) _ui.SetReadyCameraFrame(frame);
+        }
+
+        private void InspectReadyFrame(CameraFrame frame)
+        {
+            ReadyFresh = false;
+            if (!ValidStamp(frame))
+            {
+                InvalidateReady();
+                ReadyStatus = "no-image";
+                PushReadyFrame(default(CameraFrame));
+                return;
+            }
+            bool sameSource = string.Equals(frame.SourceId, _lastFrame.SourceId, StringComparison.Ordinal);
+            bool newStamp = frame.TimestampSec > _lastFrame.TimestampSec;
+            if (newStamp)
+            {
+                if (_lastFrame.Texture == null || !sameSource || frame.FrameId <= _lastFrame.FrameId
+                    || frame.Texture != _lastFrame.Texture || _clock - _advancedAt > 0.25)
+                {
+                    // New provider/texture epoch or a delivery gap: establish a new baseline.
+                    // The first sample after a gap cannot itself attest continuity.
+                    if (_lastFrame.Texture == null || !sameSource || frame.FrameId <= _lastFrame.FrameId
+                        || frame.Texture != _lastFrame.Texture || _readyAdvanced) InvalidateReady();
+                    else _readyAdvanced = true;
+                }
+                else _readyAdvanced = true;
+                _lastFrame = frame;
+                _advancedAt = _clock;
+            }
+            else if (!sameSource || frame.FrameId != _lastFrame.FrameId || frame.TimestampSec != _lastFrame.TimestampSec
+                || frame.Texture != _lastFrame.Texture)
+            {
+                InvalidateReady();
+                ReadyStatus = "regressed-image";
+                PushReadyFrame(default(CameraFrame));
+                return;
+            }
+            bool advancing = _readyAdvanced && _clock - _advancedAt <= 0.25;
+            bool pixels = _pixels.Poll(frame.Texture, _clock, newStamp);
+            ReadyFresh = advancing && pixels;
+            ReadyStatus = ReadyFresh ? "fresh" : (advancing ? "image-unverified" : "cached-image");
+            PushReadyFrame(ReadyFresh ? frame : default(CameraFrame));
+        }
 
         /// <summary>已推给 UI 的纹理引用（按槽位），用于「只在变化时 set」。</summary>
         private readonly Texture[] _pushed = new Texture[MaxSlots];
@@ -63,6 +153,7 @@ namespace PoseSnake.Boot
         public CameraFeed(UiRoot ui)
         {
             _ui = ui;
+            ReadyStatus = "waiting";
         }
 
         /// <summary>当前是否在把相机画面往镜像框推（Begin 之后、End 之前）。</summary>
@@ -105,20 +196,24 @@ namespace PoseSnake.Boot
         }
 
         /// <summary>
-        /// 每帧调用（由 BootFlow.TickCamera 转发）。只读 SDK 已缓存的帧结构，不做像素拷贝。
+        /// 每帧调用。Ready 查看 SDK 帧序列并检查图像；局内 HUD 仍只缓存纹理引用。
         /// </summary>
         public void Tick(float realDt)
         {
             if (_disposed || !_active) return;
-            if (realDt < 0f) realDt = 0f;
+            if (!(realDt >= 0f) || float.IsInfinity(realDt)) realDt = 0f;
 
+            _clock += realDt;
             CameraFrameResult result = CameraImageApi.GetFrame();
+            if (_readyPhase) InspectReadyFrame(result.Success ? result.Value : default(CameraFrame));
             if (result.Success && result.Value.Texture != null)
             {
                 PushFrame(result.Value);
                 return;
             }
 
+            // Ready immediately blanks both modes on a provider failure; only the in-game HUD retains its visual grace period.
+            if (_ui != null) _ui.SetReadyCameraFrame(default(CameraFrame));
             _waitSec += realDt;
 
             // 已经显示过画面：持续丢帧超过宽限才退回占位，且一次丢帧只 warning 一次。
@@ -150,6 +245,7 @@ namespace PoseSnake.Boot
 
             _active = false;
             _slotCount = 0;
+            if (_ui != null) _ui.SetReadyCameraFrame(default(CameraFrame));
             ClearAll();
             StopCamera();
 
@@ -180,6 +276,7 @@ namespace PoseSnake.Boot
             _warned = false;
 
             Texture texture = frame.Texture;
+            if (_ui != null) _ui.SetReadyCameraFrame(frame);
 
             // 每个槽位各自一份引用：1P/2P 都用同一帧整幅画面（按槽位裁半边会破坏骨架的整幅坐标映射）。
             for (int i = 0; i < _slotCount; i++)
@@ -195,7 +292,7 @@ namespace PoseSnake.Boot
             if (!_loggedFirstFrame)
             {
                 _loggedFirstFrame = true;
-                Debug.Log("[CameraFeed] 相机画面已接通：" + DescribeFrame(frame)
+                Debug.Log("[CameraFeed] SDK 已返回相机纹理（不等于有新画面）：" + DescribeFrame(frame)
                     + "；镜像框=" + UiLayout.MirrorW + "x" + UiLayout.MirrorH
                     + "（整幅画面同时给 " + _slotCount + " 个镜像框；只在纹理引用变化时重设）");
             }

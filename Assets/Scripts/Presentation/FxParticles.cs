@@ -88,6 +88,25 @@ namespace PoseSnake.Presentation
             }
         }
 
+        /// <summary>
+        /// 整套粒子显示 / 隐藏（只切 ParticleSystemRenderer.enabled，不动模拟）。
+        /// 用途见 <see cref="ArenaPresenter.SuspendOtherPresenters"/>：粒子材质也在 3000 队列，
+        /// 相机全关时留在场景里就会被别人的相机画出来。
+        /// </summary>
+        public void SetRenderersEnabled(bool on)
+        {
+            if (_debrisGo != null)
+            {
+                ParticleSystemRenderer r = _debrisGo.GetComponent<ParticleSystemRenderer>();
+                if (r != null && r.enabled != on) r.enabled = on;
+            }
+            if (_sparksGo != null)
+            {
+                ParticleSystemRenderer r = _sparksGo.GetComponent<ParticleSystemRenderer>();
+                if (r != null && r.enabled != on) r.enabled = on;
+            }
+        }
+
         /// <summary>清空全部粒子（重开一局 / 换场景）。</summary>
         public void Clear()
         {

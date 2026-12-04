@@ -1,7 +1,8 @@
-﻿using UnityEngine;
+using UnityEngine;
 using PoseSnake.Config;
 using PoseSnake.Core;
 using PoseSnake.Input;
+using PoseSnake.Presentation;
 
 namespace PoseSnake.UI
 {
@@ -9,8 +10,9 @@ namespace PoseSnake.UI
     /// 一帧 HUD 的只读快照：把 HUD / 小地图 / 暂停层 / 诊断区要显示的东西一次性算好，视图层只照着画。
     /// 玩法职责（与表现层解耦的边界）：
     ///   · 只读 <see cref="GameWorld"/> 暴露的**展示快照**：RosterSnapshot（颜色 / 名字 / 节数 / 复活 / 增益 / 位置）、
-    ///     LiveRanking（实时名次）、RoundLeftSec / Clock.Timed / BestLength / PlayerCount / State；
-    ///   · 不读蛇的身体数组、不读食物与道具池、不调任何会改世界的接口；
+    ///     LiveRanking（实时名次）、RoundLeftSec / BestLength / PlayerCount / State，以及真人蛇公开的 BuffLeft。
+    ///   · 不读蛇的身体数组、不调任何会改世界的接口；食物 / 道具池只被**读成小地图点**（坐标拷贝，见 CapturePoints），
+    ///     点缓冲全复用，不拿来做任何玩法判断；
     ///   · 更不自己算名次 —— 名次永远来自世界的排序结果（Ranking 四重裁决）。
     ///   · 行数组、颜色、字符串全部复用：每帧 Capture 不产生 GC（颜色走 UiKit.Hex 的字典缓存，字符串只在变化时格式化）。
     /// </summary>
@@ -18,6 +20,12 @@ namespace PoseSnake.UI
     {
         /// <summary>场上固定 8 条蛇。</summary>
         public const int MaxRows = 8;
+
+        /// <summary>小地图食物点缓冲容量（原版 drawMinimap 按 i += 2 抽稀：195 颗 → 约 98 个点，留余量到 128）。</summary>
+        public const int MaxFoodPoints = 128;
+
+        /// <summary>小地图道具点缓冲容量（场上恒定 7 个，留 1 个余量）。</summary>
+        public const int MaxPowerupPoints = 8;
 
         /// <summary>识别率滑动窗口帧数（与 main.js 的 seenWindow 一致：最近 120 帧）。</summary>
         public const int SeenWindowSize = 120;
@@ -35,9 +43,6 @@ namespace PoseSnake.UI
 
         /// <summary>场上总人数（恒 8，结算永远 8 列）。</summary>
         public int TotalPlayers;
-
-        /// <summary>是否限时档（false = 无尽练习，时间显示 ∞）。</summary>
-        public bool Timed;
 
         /// <summary>剩余秒数。</summary>
         public float TimeLeftSec;
@@ -72,10 +77,10 @@ namespace PoseSnake.UI
         /// <summary>2P 当前节数。</summary>
         public int Length2;
 
-        /// <summary>1P 本局吞并次数。</summary>
+        /// <summary>1P 本局正面吞并次数（HUD / 暂停层「吞并」标签显示的就是它；全部击杀见 RosterEntry.Kills，界面不展示）。</summary>
         public int Kills1;
 
-        /// <summary>2P 本局吞并次数。</summary>
+        /// <summary>2P 本局正面吞并次数（口径同 1P）。</summary>
         public int Kills2;
 
         /// <summary>1P 本局死亡次数。</summary>
@@ -153,6 +158,25 @@ namespace PoseSnake.UI
         /// <summary>第 2 块视口的可见世界矩形。</summary>
         public Rect ViewRect1;
 
+        /// <summary>
+        /// 小地图食物点（**模拟坐标，y 向下**，与 Rows[i].Position 同一口径）。
+        /// 原版 drawMinimap 是「隔一取一」（i += 2）抽稀后画 1.6px 米黄点：本工程照抄同一条抽稀规则，
+        /// 只存坐标拷贝（结构体按值取），不持有 FoodEntry 引用，也不影响任何玩法判定。
+        /// </summary>
+        public readonly Vector2[] FoodPoints = new Vector2[MaxFoodPoints];
+
+        /// <summary>有效食物点数（≤ MaxFoodPoints；0 = 不画）。</summary>
+        public int FoodPointCount;
+
+        /// <summary>小地图道具点（模拟坐标，y 向下；全场都画，原版不抽稀）。</summary>
+        public readonly Vector2[] PowerupPoints = new Vector2[MaxPowerupPoints];
+
+        /// <summary>道具点的本色 #RRGGBB（与 PowerupPoints 同下标；直接搬运条目里的字符串引用，不拼接、不分配）。</summary>
+        public readonly string[] PowerupColors = new string[MaxPowerupPoints];
+
+        /// <summary>有效道具点数（≤ MaxPowerupPoints；0 = 不画）。</summary>
+        public int PowerupPointCount;
+
         /// <summary>按下标取一行（越界返回默认值，不抛异常）。</summary>
         public HudRow Row(int index)
         {
@@ -166,6 +190,24 @@ namespace PoseSnake.UI
             get { return _rows; }
         }
 
+        private readonly float[,] _skillSeconds = new float[2, PowerupIcons.SkillCount];
+
+        public float SkillSeconds(int pane, int index) { return _skillSeconds[pane, index]; }
+
+        private void CaptureSkills(GameWorld world)
+        {
+            System.Array.Clear(_skillSeconds, 0, _skillSeconds.Length);
+            if (world == null) return;
+            var snakes = world.Snakes;
+            for (int i = 0; i < snakes.Count; i++)
+            {
+                ISnake snake = snakes[i];
+                if (!snake.IsPlayer || !snake.Alive || snake.PlayerIndex < 0 || snake.PlayerIndex >= PlayerCount) continue;
+                for (int j = 0; j < PowerupIcons.SkillCount; j++)
+                    _skillSeconds[snake.PlayerIndex, j] = snake.BuffLeft(PowerupIcons.SkillAt(j));
+            }
+        }
+
         /// <summary>
         /// 每帧采一帧快照。world 为 null（标题页 / 还没建世界）时清空行并保持默认值。
         /// poses 允许为 null；长度不足时缺的槽位按 <see cref="PoseDebug.Empty"/> 处理。
@@ -176,16 +218,20 @@ namespace PoseSnake.UI
             Paused = paused;
             if (world == null)
             {
+                ClearFirstPlayer();
+                ClearSecondPlayer();
+                CaptureSkills(null);
                 RowCount = 0;
                 PlayerCount = 1;
                 TotalPlayers = GameConfig.Round.TotalPlayers;
-                Timed = true;
                 TimeLeftSec = GameConfig.Round.DurationSec;
                 Split = false;
                 RoundReady = false;
                 Rank1 = 0;
                 Rank2 = 0;
                 ViewCount = 0;
+                FoodPointCount = 0;
+                PowerupPointCount = 0;
                 Pose1 = PoseDebug.Empty();
                 Pose2 = PoseDebug.Empty();
                 SeenRate = 0f;
@@ -193,8 +239,8 @@ namespace PoseSnake.UI
             }
 
             PlayerCount = world.PlayerCount >= 2 ? 2 : 1;
+            CaptureSkills(world);
             TotalPlayers = GameConfig.Round.TotalPlayers;
-            Timed = world.Clock == null || world.Clock.Timed;
             TimeLeftSec = world.RoundLeftSec;
             Split = PlayerCount > 1;
             BestLength = world.BestLength;
@@ -206,6 +252,8 @@ namespace PoseSnake.UI
             RosterSnapshot roster = world.Roster;
             if (roster != null)
             {
+                // 行 = 展示快照的顺序 = 名次升序（见 GameWorld.RebuildRoster）：实时榜从上往下就是第 1..8 名，
+                // 名次也随行一起带过来（RosterEntry.Rank），这里不再自己查 LiveRanking —— 每查一次就重排一遍。
                 RowCount = roster.Count < MaxRows ? roster.Count : MaxRows;
                 for (int i = 0; i < RowCount; i++)
                 {
@@ -217,6 +265,7 @@ namespace PoseSnake.UI
                     row.Length = e.Length;
                     row.PeakLength = e.PeakLength;
                     row.Kills = e.Kills;
+                    row.Swallows = e.Swallows;
                     row.Deaths = e.Deaths;
                     row.Alive = e.Alive;
                     row.IsPlayer = e.IsPlayer;
@@ -225,7 +274,7 @@ namespace PoseSnake.UI
                     row.Frozen = e.Frozen;
                     row.Position = e.Head;
                     row.Style = e.StyleLabel;
-                    row.Rank = RankOfId(world, e.Id);
+                    row.Rank = e.Rank;
                     _rows[i] = row;
                 }
 
@@ -245,8 +294,53 @@ namespace PoseSnake.UI
                 ClearSecondPlayer();
             }
 
+            // 小地图点（食物抽稀 / 道具全取）：纯拷贝，缓冲区复用，每帧零分配
+            CapturePoints(world);
+
             PushSeen(Pose1.Seen);
             SeenRate = _seenFilled > 0 ? (float)_seenSum / _seenFilled : 0f;
+        }
+
+        /// <summary>
+        /// 采小地图的两类点（只读 world.Foods / world.Powerups 的只读视图）：
+        ///   · 食物：照抄原版 drawMinimap 的抽稀规则 <c>i += 2</c>，最多 MaxFoodPoints 个；
+        ///   · 道具：全取，最多 MaxPowerupPoints 个，顺带搬运本色字符串（引用，不复制内容）。
+        /// 坐标是模拟坐标（y 向下），与 Rows[i].Position / ViewRect 同一口径，视图层只做一次线性缩放。
+        /// **每帧零分配**：不 new 数组 / 列表 / 字符串，不调 LINQ，不排序（原版也不排，顺序不影响画点）。
+        /// </summary>
+        private void CapturePoints(GameWorld world)
+        {
+            int foodN = 0;
+            System.Collections.Generic.IReadOnlyList<FoodEntry> foods = world.Foods;
+            if (foods != null)
+            {
+                int limit = foods.Count;
+                if (limit > MaxFoodPoints * 2) limit = MaxFoodPoints * 2;
+                for (int i = 0; i < limit; i += 2)
+                {
+                    if (foodN >= MaxFoodPoints) break;
+                    FoodEntry f = foods[i];
+                    FoodPoints[foodN] = new Vector2(f.X, f.Y);
+                    foodN++;
+                }
+            }
+            FoodPointCount = foodN;
+
+            int powerN = 0;
+            System.Collections.Generic.IReadOnlyList<PowerupEntry> powerups = world.Powerups;
+            if (powerups != null)
+            {
+                int limit = powerups.Count;
+                if (limit > MaxPowerupPoints) limit = MaxPowerupPoints;
+                for (int i = 0; i < limit; i++)
+                {
+                    PowerupEntry p = powerups[i];
+                    PowerupPoints[powerN] = new Vector2(p.X, p.Y);
+                    PowerupColors[powerN] = p.Color;
+                    powerN++;
+                }
+            }
+            PowerupPointCount = powerN;
         }
 
         /// <summary>把两块视口的可见矩形喂进来（UiRoot 从 CameraRig + SimSpace 转好后调用）。</summary>
@@ -273,17 +367,8 @@ namespace PoseSnake.UI
 
         private void ApplyPlayer(RosterEntry e, bool first)
         {
-            int rank = 0;
-            if (e.Id >= 0)
-            {
-                // 名次由上面的行填充阶段一起算好，这里按 id 再取一次（8 次比较，不产生 GC）
-                for (int i = 0; i < RowCount; i++)
-                {
-                    if (_rows[i].Id != e.Id) continue;
-                    rank = _rows[i].Rank;
-                    break;
-                }
-            }
+            // 名次直接取快照带过来的那一个（与实时榜、结算同一份排序结果），不再按 id 回查实时榜
+            int rank = e.Id >= 0 ? e.Rank : 0;
 
             if (first)
             {
@@ -292,7 +377,7 @@ namespace PoseSnake.UI
                 if (rank > 0) _prevRank1 = rank;
                 Length1 = e.Length;
                 Peak1 = e.PeakLength;
-                Kills1 = e.Kills;
+                Kills1 = e.Swallows;   // 标签「吞并」= 正面吞并次数（GDD 3.4），不是全部击杀
                 Deaths1 = e.Deaths;
                 Alive1 = e.Alive;
                 Frozen1 = e.Frozen;
@@ -310,7 +395,7 @@ namespace PoseSnake.UI
                 if (rank > 0) _prevRank2 = rank;
                 Length2 = e.Length;
                 Peak2 = e.PeakLength;
-                Kills2 = e.Kills;
+                Kills2 = e.Swallows;   // 标签「吞并」= 正面吞并次数（GDD 3.4），不是全部击杀
                 Deaths2 = e.Deaths;
                 Alive2 = e.Alive;
                 BoostOn2 = e.HasBoost;
@@ -359,17 +444,6 @@ namespace PoseSnake.UI
                 if (e.IsPlayer && e.PlayerIndex == playerIndex) return e;
             }
             return default(RosterEntry);
-        }
-
-        private int RankOfId(GameWorld world, int id)
-        {
-            System.Collections.Generic.IReadOnlyList<Ranking.Row> live = world.LiveRanking;
-            if (live == null) return 0;
-            for (int i = 0; i < live.Count; i++)
-            {
-                if (live[i] != null && live[i].Id == id) return live[i].Rank;
-            }
-            return 0;
         }
 
         private void PushSeen(bool seen)

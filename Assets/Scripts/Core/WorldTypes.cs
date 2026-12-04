@@ -80,6 +80,9 @@ namespace PoseSnake.Core
         /// <summary>拾取道具的类型（仅 Pickup 事件有意义）。</summary>
         public PowerupType Powerup;
 
+        /// <summary>拾取者 Snake.Id（仅 Pickup；0/1 为对应真人座位 [若在场]）。</summary>
+        public int SnakeId;
+
         /// <summary>拾取道具的生效时长，秒（仅 Pickup 事件有意义，"磁铁 10s" 飘字直接取它）。</summary>
         public float DurationSec;
 
@@ -118,6 +121,30 @@ namespace PoseSnake.Core
         {
             PlayerPrefs.SetInt(key, value);
             // 破纪录是低频事件（一局最多几次），立即落盘，避免玩家强退丢纪录
+            PlayerPrefs.Save();
+        }
+    }
+
+    /// <summary>
+    /// 大魔王存档的 PlayerPrefs 实现（正式运行用；与 <see cref="PlayerPrefsBestLengthStore"/> 同一形态）。
+    /// 玩法职责：把 <see cref="DemonSave"/> 那 5 个键落到本机 —— 键名 / 自愈 / 写盘时机全部在 DemonSave 里定，
+    /// 这里只做 SetInt / GetInt / Save 三个动作，不参与任何计分。
+    /// </summary>
+    public sealed class PlayerPrefsDemonStore : IDemonStore
+    {
+        public int Load(string key)
+        {
+            return PlayerPrefs.GetInt(key, 0);
+        }
+
+        public void Save(string key, int value)
+        {
+            PlayerPrefs.SetInt(key, value);
+        }
+
+        /// <summary>落盘一次：一局结算写 5 个键后由 <see cref="DemonSave.Save"/> 调它，绝不每帧调。</summary>
+        public void Flush()
+        {
             PlayerPrefs.Save();
         }
     }
@@ -190,11 +217,36 @@ namespace PoseSnake.Core
         /// <summary>结束瞬间的历史最长长度（已含本局）。</summary>
         public int BestLength;
 
-        /// <summary>本局模式（GameConfig.Round.Mode：'timed' / 'endless'）。</summary>
+        /// <summary>本局模式（GameConfig.Round.Mode：限时赛只有 'timed' 一种形态）。</summary>
         public string Mode;
 
         /// <summary>本局时长（GameConfig.Round.DurationSec）。</summary>
         public float DurationSec;
+
+        /// <summary>
+        /// 本局的大魔王结算（名次分 / 六维明细 / Δ / 新分 / 新段位 / 是否晋级），**P1 的那一份**。
+        /// 由 BootFlow 在结算页出现前**按座位各算一次**并挂在这里（写盘也在那时，每局每座位一次）；
+        /// 普通模式 / 该座位没有真人时会挂一份 <c>Scored = false</c> 的明细，
+        /// 结算页据此写「大魔王 · 本局不计分」。为 null = 没接上（结算页按不计分兜底）。
+        /// 双人局 P2 的那一份在 <see cref="DemonBySeat"/>[1]（本轮界面只显示这一行 = P1）。
+        /// </summary>
+        public DemonRoundScore Demon;
+
+        /// <summary>
+        /// 本局**按座位**的大魔王结算（下标 = 座位号：0 = P1 / 1 = P2；单人就只有 0 号非 null）。
+        /// 双人局口径（用户 2026-11-26 拍板）：两个座位各自排名 / 各自六维 / 各自 Δ / 各自段位 / 各自连胜，
+        /// **各写各的存档槽**（角色写 <c>poseSnakeDemon.&lt;acct&gt;.&lt;userId&gt;.*</c>，游客只写进程内存）。
+        /// 结算页本轮**只显示原来那一行**（= <see cref="Demon"/>），两行展示与「角色段位」浏览留给下一轮界面；
+        /// 数据在这里先备齐。
+        /// </summary>
+        public DemonRoundScore[] DemonBySeat;
+
+        /// <summary>按座位取本局的大魔王明细（越界 / 该座位没算 → null）。</summary>
+        public DemonRoundScore DemonOf(int seat)
+        {
+            if (DemonBySeat == null || seat < 0 || seat >= DemonBySeat.Length) return null;
+            return DemonBySeat[seat];
+        }
 
         /// <summary>
         /// 按真人序号取行（0 = 玩家 1、1 = 玩家 2）；找不到返回 null。

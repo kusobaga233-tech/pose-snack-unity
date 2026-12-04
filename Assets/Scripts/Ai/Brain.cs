@@ -43,6 +43,15 @@ namespace PoseSnake.Ai
         /// <summary>个体转向能力 0.62~0.96。世界层构造 Snake 时必须把它作为 turnMul，Brain 不再重复乘。</summary>
         private readonly float _skill;
 
+        /// <summary>
+        /// true = 本大脑用**固定难度快照**（<see cref="_fixedTune"/>），不再每帧读 world.Tune。
+        /// 目前只有一种用法：双人模式 2P 未准备 → AI 接管时固定「中档」，不被 1P 在设置里拖过的 AI 难度连带改变。
+        /// </summary>
+        private readonly bool _hasFixedTune;
+
+        /// <summary>固定难度快照（_hasFixedTune = false 时是 default(Tuning)，不会被读取）。</summary>
+        private readonly Tuning _fixedTune;
+
         /// <summary>本局游戏风格（null = 中性参数）。</summary>
         private AiStyle _style;
 
@@ -116,18 +125,37 @@ namespace PoseSnake.Ai
         }
 
         /// <summary>
-        /// 完整构造。
+        /// 普通构造：难度每帧跟 world.Tune（设置面板拖滑块下一帧生效）。
         /// </summary>
-        /// <param name="snake">要控制的蛇（玩家不走这条路径）。</param>
+        /// <param name="snake">要控制的蛇（AI 对手；AI 接管玩家蛇时改用四参重载）。</param>
         /// <param name="rng">本只 AI 的决策随机流，见 AiRandomStreams.CreateDecisionStream。</param>
         /// <param name="skill">个体转向能力；传 NaN / ≤0 表示「没提供」，由 rng 现抽一个（消耗 1 个随机数）。</param>
         public Brain(ISnake snake, DeterministicRng rng, float skill)
+            : this(snake, rng, skill, false, default(Tuning))
+        {
+        }
+
+        /// <summary>
+        /// 完整构造 + **固定难度快照**：之后 Think 用这份 Tuning 派生难度 / 压迫强度，不再跟 world.Tune。
+        /// 只给「AI 接管玩家蛇」这种需要独立难度档的场景用；普通 AI 仍走上面的三参构造，逐位保持原行为。
+        /// </summary>
+        public Brain(ISnake snake, DeterministicRng rng, float skill, Tuning fixedTune)
+            : this(snake, rng, skill, true, fixedTune.Clamped())
+        {
+        }
+
+        /// <summary>
+        /// 真正的构造函数（两种公开重载都汇到这里）。skill 传 NaN / ≤0 表示「没提供」，由 rng 现抽一个。
+        /// </summary>
+        private Brain(ISnake snake, DeterministicRng rng, float skill, bool hasFixedTune, Tuning fixedTune)
         {
             if (snake == null) throw new ArgumentNullException("snake");
             if (rng == null) throw new ArgumentNullException("rng");
 
             _snake = snake;
             _rng = rng;
+            _hasFixedTune = hasFixedTune;
+            _fixedTune = fixedTune;
             _skill = (AiDifficulty.IsFinite(skill) && skill > 0f)
                 ? skill
                 : rng.NextRange(GameConfig.Ai.SkillMin, GameConfig.Ai.SkillMax);
@@ -140,10 +168,11 @@ namespace PoseSnake.Ai
             _lapseControl = ControlInput.None;
             _style = null;
 
-            // CaptureDebug 在首次 Think 之前也要给出有意义的读数：先按默认 Tuning 派生一次
-            _lastLevel = AiDifficulty.ResolveLevel(Tuning.Default);
+            // CaptureDebug 在首次 Think 之前也要给出有意义的读数：先按「本大脑实际会用的那份 Tuning」派生一次
+            Tuning initial = _hasFixedTune ? _fixedTune : Tuning.Default;
+            _lastLevel = AiDifficulty.ResolveLevel(initial);
             _lastTurnFactor = AiDifficulty.TurnFactorForLevel(_lastLevel);
-            _lastPressure = TuningRules.ComputeAiPressure(Tuning.Default);
+            _lastPressure = TuningRules.ComputeAiPressure(initial);
             _lastHunt = GameConfig.Ai.Hunt.Enabled ? _lastPressure : 0f;
             _lastSense = AiDifficulty.SenseForLevel(_lastLevel) * StyleRuntime.Neutral.SenseMul;
             _lastGuard = 1f - _lastLevel;
@@ -306,7 +335,7 @@ namespace PoseSnake.Ai
                 return ControlInput.FromAi(s.Heading, AiConstants.TurnEase, 0f);
             }
 
-            Tuning tune = world.Tune;
+            Tuning tune = _hasFixedTune ? _fixedTune : world.Tune;
             AiDifficulty diff = AiDifficulty.Derive(tune);
             AiStyle ST = StyleRuntime.Or(_style);
 
@@ -517,6 +546,24 @@ namespace PoseSnake.Ai
                 }
             }
 
+            // 7.3 贴墙斥力（径向）：离世界边界越近，越想把航线拽回场内。
+            // 和 7.1 互补：探针只沿航向看，沿墙平行游、或刚被别人的身体挤偏而航向还没指向墙时，
+            // 探针点始终落在世界内、7.1 一声不吭；这里不看朝向，只看「头离撞墙判定线还剩多远」。
+            // 权重 = clamp01(1 - d / WallAvoidDist)²，随距离减小按平方增大；只作为第 9 节合成方向里的
+            // 加权项，不改朝向、不做「到边界强制转向」。四侧分别累加，贴角时两个方向同时生效。
+            float wallRepX = 0f;
+            float wallRepY = 0f;
+            // 玩家蛇不吃这条（正式局里 Brain 只驱动 AI，玩家走输入）；脚本 / 回放里若有人拿 Brain 代打玩家，
+            // 也保持与改动前逐位一致 —— 这样 A/B 只变 AI，不变对手。
+            if (!s.IsPlayer && GameConfig.Ai.WallAvoidDist > 0f)
+            {
+                float pad = GameConfig.Snake.WallPad;
+                wallRepX += WallWeight(head.x - pad);
+                wallRepX -= WallWeight(world.Width - pad - head.x);
+                wallRepY += WallWeight(head.y - pad);
+                wallRepY -= WallWeight(world.Height - pad - head.y);
+            }
+
             // ---------- 8. 主动进攻（ai.js 第 550~593 行）----------
             // 难度低时门槛更高、发现距离更短、冲撞意愿更弱；压迫档把门槛 / 距离 / 权重整体拉到「敢围杀」，
             // 并改用拦截点预判：追对手「将要到的位置」而不是当前蛇头。
@@ -586,6 +633,14 @@ namespace PoseSnake.Ai
                 mixX = desiredX * ST.FoodWeight + (avoidX / avLen) * w;
                 mixY = desiredY * ST.FoodWeight + (avoidY / avLen) * w;
             }
+            // 贴墙斥力单独合成：不并进 avoid 向量，否则会被别人的身体按比例归一化稀释掉
+            //（沿墙平行时 7.1 恒为 0，径向项是唯一还在起作用的信号）。
+            // 峰值 1.5 与食物权重（0.55~1.60）/ 危险避让上限（2.2×sense）同量级，见 AiConstants.WallAvoidGain。
+            if (wallRepX != 0f || wallRepY != 0f)
+            {
+                mixX += wallRepX * AiConstants.WallAvoidGain;
+                mixY += wallRepY * AiConstants.WallAvoidGain;
+            }
             if (attackX != 0f || attackY != 0f)
             {
                 float aggression = (AiConstants.AggressionBase + GameConfig.Ai.Hunt.AggressionAdd * hunt)
@@ -630,6 +685,17 @@ namespace PoseSnake.Ai
             _lastControl = control;
             _nextDecisionAt = now + diff.ReactionSec;
             return control;
+        }
+
+        /// <summary>
+        /// 单侧贴墙斥力权重：clamp01(1 - d / GameConfig.Ai.WallAvoidDist)²。
+        /// d ≤ 0（头已经贴到撞墙判定线）时为 1，越往场内衰减越快，于是只有真的离墙很近才被掰一下，
+        /// 场中央完全不受影响（不做「到边界强制转向」，也不改物理朝向上限）。
+        /// </summary>
+        private static float WallWeight(float distance)
+        {
+            float w = 1f - MathUtil.Clamp01(distance / GameConfig.Ai.WallAvoidDist);
+            return w * w;
         }
 
         // ------------------------------------------------------------------

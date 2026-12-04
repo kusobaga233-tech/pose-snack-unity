@@ -176,7 +176,8 @@ namespace PoseSnake.Input
 
         /// <summary>
         /// 绑定状态机本帧的结论，取值：
-        /// hold / bind / rebind / grace / lost / locking / no-candidate / claimed / stalled。
+        /// hold / bind / rebind / grace / lost / locking / await-raise / no-candidate / claimed / stalled。
+        /// await-raise = 候选已稳定、但举手进度条还没满（1.5s），此时还**没有**写绑定。
         /// </summary>
         public string BindReason;
 
@@ -197,6 +198,19 @@ namespace PoseSnake.Input
         /// 需要跨帧保存请自行拷贝；丢帧时为 null，HUD 应隐藏骨架）。
         /// </summary>
         public Vector2[] Landmarks;
+
+        /// <summary>
+        /// 右手的 21 个手部关键点（**归一化镜像坐标** x/y ∈ [0,1]，原点左上；下标 = HandJoint：
+        /// 0 = 腕 / 5,9,13,17 = 掌指 / 8,12,16,20 = 四指尖）。选角屏用它算「右手腕点位」与「握拳比例」。
+        /// 长度固定 21，内容每帧被覆写；没有手部模型时为 null（<see cref="RightHandTracked"/> = false）。
+        /// </summary>
+        public Vector2[] RightHand;
+
+        /// <summary>本帧是否有右手 21 点手部数据（false = 选角光标这一帧不动）。</summary>
+        public bool RightHandTracked;
+
+        /// <summary>SDK 报的右手静态手态（Fist = true）。为 true 时选角屏直接按握拳处理（与比例判据取或）。</summary>
+        public bool RightHandFist;
 
         /// <summary>全 NaN / 空串的诊断快照：丢帧时从这里出发再覆盖已知字段，避免残留上一帧的几何。</summary>
         public static PoseDebug Empty()
@@ -219,6 +233,9 @@ namespace PoseSnake.Input
             d.SeenDurationSec = 0f;
             d.RaiseConfirmed = false;
             d.Landmarks = null;
+            d.RightHand = null;
+            d.RightHandTracked = false;
+            d.RightHandFist = false;
             d.VisLeftShoulder = nan;
             d.VisRightShoulder = nan;
             d.VisLeftHip = nan;

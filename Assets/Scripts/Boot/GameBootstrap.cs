@@ -34,6 +34,9 @@ namespace PoseSnake.Boot
             // 只在编辑器里强制后台运行；真机是前台 kiosk，本来就不存在"失焦"。
             if (Application.isEditor) Application.runInBackground = true;
 
+            // 锁帧必须赶在建任何东西之前：Android 不设 targetFrameRate 时引擎默认锁 30（见 ApplyFrameRate）。
+            ApplyFrameRate();
+
             // 必须在建任何东西之前：清掉上一次 Play 残留的运行时对象（见 PurgeOrphanedRuntimeObjects）。
             PurgeOrphanedRuntimeObjects();
 
@@ -82,6 +85,34 @@ namespace PoseSnake.Boot
         private static void ResetStatics()
         {
             _host = null;
+        }
+
+        // ------------------------------------------------------------------
+        // 帧率（30 → 60）
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// 解除引擎的默认 30 帧锁，并把目标定在 60（数值全部来自 <see cref="PresConst.Perf"/>）。
+        /// 根因：Android 上不写 <c>Application.targetFrameRate</c> 时引擎默认就是 30 —— 性能面板读到
+        /// `30 FPS (30~30) 33.4 ms ·vsync`，看着像 vsync 钉住，其实是"没人告诉引擎要 60"。全工程搜不到
+        /// 一处 targetFrameRate / vSyncCount，就是这个状态。
+        /// 为什么先设 vSyncCount = 0：移动端 vSyncCount 本来不生效，但编辑器 / 部分平台会用 1 去对齐刷新率，
+        /// 0 才能让 targetFrameRate 成为唯一的节流器（本作只关心 60，不需要 vsync 的撕裂保护）。
+        /// 为什么不是 120 / -1：设备 HDMI 只输出 1080p60，超出的帧只会空转耗电，还会让降档判定失真。
+        /// 幂等：域重载后启动钩子会再跑一遍，重复设置不会有任何副作用。
+        /// </summary>
+        private static void ApplyFrameRate()
+        {
+            QualitySettings.vSyncCount = PresConst.Perf.VSyncCount;
+
+            // 编辑器量预算时解除上限（真机不走这条）：锁 60 的话帧时间恒为 16.7ms，测不出余量。
+            bool uncapped = Application.isEditor && PresConst.Perf.EditorUncapped;
+            Application.targetFrameRate = uncapped ? -1 : PresConst.Perf.TargetFrameRate;
+
+            // 真机日志口径（[Perf] 前缀是验收时 grep 的锚点）：真机恒为 60 / 0。
+            Debug.Log("[Perf] targetFrameRate=" + PresConst.Perf.TargetFrameRate
+                + " vsync=" + PresConst.Perf.VSyncCount
+                + (uncapped ? "（编辑器实测不锁帧：targetFrameRate=-1，量真实帧预算）" : ""));
         }
 
 #if UNITY_EDITOR

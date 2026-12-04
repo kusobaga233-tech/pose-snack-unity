@@ -1,127 +1,103 @@
-using System;
 using UnityEngine;
 
 namespace PoseSnake.Audio
 {
-    /// <summary>
-    /// BGM：一段 8 秒、四和弦（Am–F–C–G）循环的合成垫底音，**纯代码生成，不读任何音频资源**。
-    /// 玩法职责：
-    ///   · 只在 <see cref="Sfx.PlayBgm"/> 第一次被调用时才生成（默认没人调用 = 完全不占启动时间；
-    ///     这也满足「不要因为 BGM 增加启动延迟」的约束）；
-    ///   · 每和弦 2 秒（120 BPM）：三个三角波声部（和弦音）+ 一个正弦低音（根音低八度），
-    ///     包络 起音 0.25s / 保持到 1.2s / 收尾到 2.0s —— 每个和弦在自己的 2 秒内归零，
-    ///     所以 8 秒整循环点上能量为 0，接回开头不会「咔」一下；
-    ///   · 峰值约 0.11（远低于音效），只做背景；静音开关由 <see cref="Sfx"/> 统一处理（一起静）。
-    /// 不做：不做节拍 / 旋律变化、不做多轨、不写盘。
-    /// </summary>
-    public static class SfxMusic
+    internal enum MusicTrack
     {
-        /// <summary>循环长度（秒）＝ 4 个和弦 × 2 秒。</summary>
-        public const float LoopSec = 8f;
+        Menu,
+        Classic,
+        Demon
+    }
 
-        /// <summary>单个和弦的时长（秒）。</summary>
-        public const float ChordSec = 2f;
+    /// <summary>One voice for all phases. UI navigation never retriggers Menu.</summary>
+    internal sealed class SfxMusic
+    {
+        internal const string ResourceRoot = "SnakeAudio/";
+        private static readonly string[] ClipNames = { "MenuLoop", "ClassicLoop", "DemonLoop" };
+        private readonly AudioSource _voice;
+        private readonly AudioClip[] _clips = new AudioClip[ClipNames.Length];
+        private readonly bool[] _requested = new bool[ClipNames.Length];
+        private MusicTrack _track;
+        private bool _gamePaused;
+        private bool _paused;
 
-        /// <summary>起音时长（秒）：垫底音要"淡进来"，太陡会像音效。</summary>
-        private const float AttackSec = 0.25f;
-
-        /// <summary>保持到第几秒开始收尾。</summary>
-        private const float SustainEndSec = 1.2f;
-
-        /// <summary>和弦音（三角波）的单声部峰值。</summary>
-        private const float TonePeak = 0.022f;
-
-        /// <summary>低音（正弦）峰值。</summary>
-        private const float BassPeak = 0.050f;
-
-        /// <summary>
-        /// 四个和弦，单位是「相对 A4 的半音数」：f = 440 × 2^(n/12)。
-        /// Am / F / C / G 是流行歌最稳的一条循环，垫在贪吃蛇这种长时间对局里不抢戏。
-        /// </summary>
-        private static readonly int[][] Chords = new int[][]
+        internal SfxMusic(GameObject host)
         {
-            new int[] { -12, -9, -5 },   // Am：A3 C4 E4
-            new int[] { -16, -12, -9 },  // F ：F3 A3 C4
-            new int[] { -9, -5, -2 },    // C ：C4 E4 G4
-            new int[] { -14, -10, -6 }   // G ：G3 B3 D4
-        };
+            _voice = host.AddComponent<AudioSource>();
+            _voice.playOnAwake = false;
+            _voice.loop = true;
+            _voice.spatialBlend = 0f;
+            _voice.priority = 80;
+            _voice.volume = 0.35f;
+        }
 
-        /// <summary>每个和弦的根音低八度（正弦低音）：A2 / F2 / C3 / G2。</summary>
-        private static readonly int[] Bass = new int[] { -24, -28, -21, -26 };
-
-        /// <summary>生成整段循环（初始化时一次；失败返回 null）。</summary>
-        public static AudioClip Build()
+        internal void Select(MusicTrack track, bool restart, bool wanted, bool muted)
         {
-            int rate = SfxSynth.SampleRate();
-            int chordCount = (int)(ChordSec * rate + 0.5f);
-            int total = (int)(LoopSec * rate + 0.5f);
-            float[] data = new float[total];
-
-            for (int c = 0; c < Chords.Length; c++)
+            if (track != _track || restart)
             {
-                int start = c * chordCount;
-                int[] tones = Chords[c];
-                for (int v = 0; v < tones.Length; v++)
+                Stop();
+                _voice.clip = null;
+                _track = track;
+            }
+            _gamePaused = false;
+            Refresh(wanted, muted);
+        }
+
+        internal void SetPaused(bool paused, bool wanted, bool muted)
+        {
+            _gamePaused = _track != MusicTrack.Menu && paused;
+            Refresh(wanted, muted);
+        }
+
+        internal void Stop()
+        {
+            _voice.Stop();
+            _paused = false;
+        }
+
+        internal void Refresh(bool wanted, bool muted)
+        {
+            if (!wanted)
+            {
+                Stop();
+                return;
+            }
+
+            if (muted || _gamePaused)
+            {
+                if (_voice.isPlaying)
                 {
-                    AddTone(data, rate, start, chordCount, NoteHz(tones[v]), TonePeak);
+                    _voice.Pause();
+                    _paused = true;
+                    Debug.Log("[SnakeAudio] pause " + _track + " sample=" + _voice.timeSamples);
                 }
-                AddBass(data, rate, start, chordCount, NoteHz(Bass[c]), BassPeak);
+                return;
             }
 
-            return SfxSynth.ToClip("bgm_pad_am_f_c_g", data);
-        }
-
-        /// <summary>一个三角波和弦音：相位连续、每个和弦自己起落。</summary>
-        private static void AddTone(float[] data, int rate, int start, int count, float hz, float peak)
-        {
-            float dt = hz / rate;
-            float phase = 0f;
-            for (int i = 0; i < count; i++)
+            if (_paused)
             {
-                int index = start + i;
-                if (index >= data.Length) break;
-                phase += dt;
-                if (phase >= 1f) phase -= 1f;
-                data[index] += SfxSynth.Triangle(phase) * peak * PadEnv(i, rate);
+                _voice.UnPause();
+                _paused = false;
+                Debug.Log("[SnakeAudio] resume " + _track + " sample=" + _voice.timeSamples + " playing=" + _voice.isPlaying);
+                return;
             }
-        }
+            if (_voice.isPlaying) return;
 
-        /// <summary>一个正弦低音：比三角波更"垫"，只在根音上给厚度。</summary>
-        private static void AddBass(float[] data, int rate, int start, int count, float hz, float peak)
-        {
-            float dt = hz / rate;
-            float phase = 0f;
-            for (int i = 0; i < count; i++)
+            int index = (int)_track;
+            if (!_requested[index])
             {
-                int index = start + i;
-                if (index >= data.Length) break;
-                phase += dt;
-                if (phase >= 1f) phase -= 1f;
-                data[index] += Mathf.Sin(phase * 2f * Mathf.PI) * peak * PadEnv(i, rate);
+                _requested[index] = true;
+                _clips[index] = Resources.Load<AudioClip>(ResourceRoot + ClipNames[index]);
+                if (_clips[index] == null)
+                    Debug.LogError("[SnakeAudio] missing BGM: " + ClipNames[index]);
             }
-        }
+            AudioClip clip = _clips[index];
+            if (clip == null) return;
 
-        /// <summary>垫底音包络：淡入 0.25s → 平到 1.2s → 收尾到 2.0s（smoothstep 抹平折角，循环点能量归零）。</summary>
-        private static float PadEnv(int sample, int rate)
-        {
-            float t = (float)sample / rate;
-            float value;
-            if (t < AttackSec) value = t / AttackSec;
-            else if (t < SustainEndSec) value = 1f;
-            else
-            {
-                float tail = ChordSec - SustainEndSec;
-                value = tail <= 0.0001f ? 0f : 1f - (t - SustainEndSec) / tail;
-            }
-            if (value < 0f) value = 0f;
-            if (value > 1f) value = 1f;
-            return value * value * (3f - 2f * value);
-        }
-
-        /// <summary>相对 A4 的半音 → 频率（十二平均律）。</summary>
-        private static float NoteHz(int semitonesFromA4)
-        {
-            return (float)(440.0 * Math.Pow(2.0, semitonesFromA4 / 12.0));
+            _voice.clip = clip;
+            _voice.Play();
+            Debug.Log("[SnakeAudio] play " + clip.name + " samples=" + clip.samples + " rate=" + clip.frequency
+                + " load=" + clip.loadType + " loop=" + _voice.loop + " playing=" + _voice.isPlaying);
         }
     }
 }

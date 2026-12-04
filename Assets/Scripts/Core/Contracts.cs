@@ -24,6 +24,14 @@ namespace PoseSnake.Core
         /// <summary>手腕距离映射出的速度倍率（已低通 + 变化率限制，钳在 Pose.Speed 的限值内）。</summary>
         public float SpeedScale;
 
+        /// <summary>
+        /// 本帧的归一化伸展距离（手腕到圆心 ÷ 躯干长度；默认满速距离 = 0.75）。
+        /// 玩法职责：给大魔王计分的「伸手保持高速」维度提供**与滑杆无关**的原始姿态量
+        /// （<see cref="DemonScore.HighSpeedDistN"/> 就是拿它判档）；姿态丢失 / 键盘与脚本源为 0。
+        /// 方向与速度**都不读它**，加这一项不改变任何现有手感。
+        /// </summary>
+        public float DistN;
+
         /// <summary>当前已连续举手的秒数（超过 Pose.RaiseHoldSec 即开局 / 再来一局）。</summary>
         public float RaiseTimerSec;
     }
@@ -60,6 +68,13 @@ namespace PoseSnake.Core
         public float Wobble;
 
         /// <summary>
+        /// 本帧的归一化伸展距离（仅体感来源有值；AI / 键盘 / 脚本源的 <see cref="FromAi"/> / <see cref="None"/> 恒为 0）。
+        /// 玩法职责：Snake 每帧拿它判「伸手保持高速」的累计时长（大魔王计分，<see cref="DemonScore"/>）；
+        /// 它与 <see cref="SpeedScale"/> 是两个量：速度倍率被玩家滑杆夹过，distN 是原始姿态距离。
+        /// </summary>
+        public float DistN;
+
+        /// <summary>
         /// 本帧是否有有效控制量。false 时蛇保持当前朝向与上一帧速度直行（等价原型里的 control = null），
         /// 实现 ISnake.Update 时必须先判这个标志。
         /// </summary>
@@ -79,6 +94,9 @@ namespace PoseSnake.Core
             c.SpeedScale = signal.SpeedScale;
             c.TurnEase = 1f;
             c.Wobble = 0f;
+            // distN 只透传、不参与方向 / 速度：大魔王计分要靠它判「伸手保持高速」。
+            // 姿态丢失那一帧信号里的 DistN 已经是 0（PoseSourceBase.MarkLost），所以这里不需要再判 Seen。
+            c.DistN = signal.DistN;
             c.HasValue = signal.Seen || signal.Hold;
             return c;
         }
@@ -105,7 +123,13 @@ namespace PoseSnake.Core
         Boost = 0,
 
         /// <summary>磁铁（吸附半径 / 速度见 GameConfig.Powerups.Magnet）。</summary>
-        Magnet = 1
+        Magnet = 1,
+        Shield = 2,
+        LightBody = 3,
+        SharpTurn = 4,
+        Gluttony = 5,
+        PoisonSpike = 6,
+        Repulsion = 7
     }
 
     /// <summary>

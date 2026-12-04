@@ -159,7 +159,12 @@ namespace PoseSnake.UI
                 _stage = stage;
                 _lastWait = waitedSec;
                 for (int i = 0; i < 6; i++) SetRow(i, i + 1 < index ? 2 : (i + 1 == index ? 1 : 0));
-                _wait.text = UiTexts.WaitSuffix(waitedSec).TrimStart(' ', '·');
+                // ⑥ 等的不是 SDK 回调，而是「人站进画面」：必须把「在等什么 / 还剩几秒 / 超时会怎样」
+                // 直接写在等待行里（只写「已等待 N 秒」玩家不知道自己在等什么，也不知道再等下去会失败）。
+                // ①② 仍旧只给秒数：那两步玩家做不了任何事，写攻略只会增加噪音。
+                _wait.text = stage == BootStage.InitTracking
+                    ? UiTexts.WaitTrackingHint(waitedSec)
+                    : UiTexts.WaitSuffix(waitedSec).TrimStart(' ', '·');
             }
         }
 

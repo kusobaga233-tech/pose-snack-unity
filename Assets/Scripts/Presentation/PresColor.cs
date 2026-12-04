@@ -245,23 +245,16 @@ namespace PoseSnake.Presentation
         /// <summary>顶部高光（render.js 241 行 rgba(255,255,255,0.6)）。</summary>
         public static readonly Color FoodSpec = new Color(1f, 1f, 1f, 0.6f);
 
-        // ---- 道具（render.js 405 / 437 行）----
+        // ---- 道具（render.js 405 行）----
 
         /// <summary>道具底盘（render.js 405 行 '#1B1030'）。</summary>
         public static readonly Color PowerupPlate = PresColor.Hex("#1B1030");
 
-        /// <summary>磁铁两极红（render.js 437 行 '#FF5C7A'）。</summary>
-        public static readonly Color MagnetTip = PresColor.Hex("#FF5C7A");
-
         /// <summary>道具底盘白色描边（render.js 406 行 rgba(255,255,255,0.85)）。</summary>
         public static readonly Color PowerupStroke = new Color(1f, 1f, 1f, 0.85f);
 
-        /// <summary>
-        /// 烘焙道具底盘要乘的暗色。实测 `powerup_plate.png` 平均色 (209,207,213) 偏亮，
-        /// 而程序化底盘是深色 #1B1030 + 白描边；乘 0.32 后 ≈67，落在"底色 ↔ 描边"之间，
-        /// 既压住底盘又不把描边吃掉（系数按这个观感定的）。
-        /// </summary>
-        public static readonly Color BakedPlateTint = new Color(0.32f, 0.32f, 0.34f, 1f);
+        // 底盘是程序化的（Renderer.DrawPowerupPlate），不再需要"给烘焙盘乘暗色"的 BakedPlateTint：
+        // 上一个版本的 powerup_plate.png 已从素材链路里摘掉（见 BakedArtSource.AllKeys）。
 
         // ---- 特效（fx.js 426 / 444 / 459 / 472 / 518 / 561 行）----
 
@@ -341,8 +334,6 @@ namespace PoseSnake.Presentation
         /// <summary>冠军蛇头光环（resultStage.js 488 行 rgba(255,220,90,0.42) → 0）。</summary>
         public static readonly Color StageChampionHalo = PresColor.Rgba(255, 220, 90, 1f);
 
-        /// <summary>背脊鳞纹（render.js 583 行 rgba(235,255,225,…)）。</summary>
-        public static readonly Color StageScaleRidge = PresColor.Rgba(235, 255, 225, 1f);
     }
 
     /// <summary>

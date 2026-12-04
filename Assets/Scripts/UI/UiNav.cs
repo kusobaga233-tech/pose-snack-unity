@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using PoseSnake.Audio;
 
 namespace PoseSnake.UI
 {
@@ -47,7 +48,25 @@ namespace PoseSnake.UI
         /// <summary>按钮 / 卡片 / 开关的焦点放大倍数（滑条不缩放整条，只放大手柄）。</summary>
         private const float ScaleButton = 1.025f;
         private const float ScaleToggle = 1.16f;
-        private const float ScaleHandle = 1.5f;
+
+        /// <summary>
+        /// 滑条焦点手柄放大倍数 = **1.4**：手柄直径 20 × 1.4 = **28**（用户口径「焦点态只允许放大到
+        /// Ø28 且保持正圆」）。放大是整条手柄的等比 localScale，所以永远正圆，不会像旧版那样被
+        /// UGUI Slider 的锚点驱动拉成 20×40 的椭圆（那是 UiKit.NewBarSlider 的几何问题，已修）。
+        /// </summary>
+        private const float ScaleHandle = 1.4f;
+
+        /// <summary>焦点外发光淡入时长（秒，ease-out）。用户口径 0.20s → **0.10s**。</summary>
+        private const float GlowFadeInSec = 0.10f;
+
+        /// <summary>焦点外发光淡出时长（秒）。</summary>
+        private const float GlowFadeOutSec = 0.08f;
+
+        /// <summary>
+        /// 焦点光层节点名（= <see cref="UiKit.FocusGlowNodeName"/>）：挂在按钮本体下、铺满本体 + 四周外扩
+        /// <see cref="UiArt.ButtonGlowPad"/>。节点与贴图都由 <see cref="UiKit.AddFocusGlow"/> 建，本类只管淡入淡出。
+        /// </summary>
+        private const string GlowNodeName = UiKit.FocusGlowNodeName;
 
         private sealed class Entry
         {
@@ -60,6 +79,21 @@ namespace PoseSnake.UI
             public Vector3 BaseScale;
             public Image Tint;
             public Color TintBase;
+            /// <summary>不给焦点可视化（全屏热区这类控件：Outline 会在屏幕四边画一圈亮边）。</summary>
+            public bool NoVisual;
+            /// <summary>
+            /// 焦点外发光层（只有 Button / Stepper 建）。2026-11-30 起贴图按本体尺寸现生成
+            /// （<see cref="UiSprites.FocusGlow"/>）：本体区 alpha=0、外圈是「暗缝 + 亮环 + 外圈衰减」，
+            /// 外轮廓 = 本体轮廓向外均匀外扩 <see cref="UiArt.ButtonGlowPad"/>。
+            /// </summary>
+            public Image Glow;
+            /// <summary>光层动画进度 0..1（**不是** alpha：alpha 由 ease-out / ease-in 曲线从这里算）。</summary>
+            public float GlowLevel;
+            /// <summary>光层目标 0 / 1。</summary>
+            public float GlowTarget;
+            /// <summary>本次淡入已累计的游戏时间 / 帧数（只服务编辑器日志：证明 0.10s 到位）。</summary>
+            public float GlowInSec;
+            public int GlowInFrames;
         }
 
         private readonly Dictionary<UiScreenId, Dictionary<string, Entry>> _screens =
@@ -67,6 +101,9 @@ namespace PoseSnake.UI
 
         private readonly Dictionary<GameObject, Entry> _byObject = new Dictionary<GameObject, Entry>();
         private readonly HashSet<string> _warned = new HashSet<string>();
+
+        /// <summary>建过焦点光层的控件（每帧只推进这一小撮的淡入淡出，不扫全表）。</summary>
+        private readonly List<Entry> _glowEntries = new List<Entry>();
 
         private UiScreenId _activeScreen = UiScreenId.None;
         private Entry _focused;
@@ -103,6 +140,11 @@ namespace PoseSnake.UI
             {
                 Debug.LogError("[UI] 遥控器导航图自检失败（" + errors.Count + " 条）：" + string.Join(" | ", errors.ToArray()));
             }
+            else
+            {
+                // 通过也要留一行：验收要的是「0 error」这条**正面**证据，光看「没有失败日志」说不清是没跑还是跑过了
+                Debug.Log("[UI] 遥控器导航图自检通过：0 error（屏幕 " + UiNavSpec.Screens.Length + " 个）");
+            }
         }
 
         // ------------------------------------------------------------------
@@ -123,6 +165,14 @@ namespace PoseSnake.UI
         /// 谁要"任意键"必须自己明确写清楚，不能靠这个名字误导。
         /// </summary>
         public bool AnyConfirmDown { get; private set; }
+        internal Action<UiNavDirection> DynamicMove;
+        internal Action DynamicSubmit;
+        internal bool Focus(string key)
+        {
+            Entry entry = FindUsable(_activeScreen, key);
+            if (entry == null) return false;
+            Select(entry, false); return true;
+        }
 
         /// <summary>
         /// 左右步进请求（<see cref="UiNavKind.Stepper"/> 专用）：key = 控件 key，delta = -1（左）/ +1（右）。
@@ -286,8 +336,34 @@ namespace PoseSnake.UI
             }
         }
 
-        private Selectable Resolve(UiScreenId screen, Entry self, Dictionary<string, Entry> map, string key)
+        /// <summary>
+        /// 关掉某个控件的焦点可视化（描边 + 放大）。只给「整屏热区」这种控件用：
+        /// 主页的「任意键」是一块铺满 1920×1080 的透明按钮，Outline 会在屏幕四边画一圈亮绿描边。
+        /// 焦点本身照常落上去（OK / 任意键判定不变），只是看不见 —— 它本来也没有"选中的内容"。
+        /// 必须在 <see cref="BindButton"/> 之后调用；控件没注册时静默返回（不抛）。
+        /// </summary>
+        public void SuppressFocusVisual(UiScreenId screen, string key)
         {
+            Dictionary<string, Entry> map;
+            Entry entry;
+            if (string.IsNullOrEmpty(key)) return;
+            if (!_screens.TryGetValue(screen, out map) || map == null) return;
+            if (!map.TryGetValue(key, out entry) || entry == null) return;
+            entry.NoVisual = true;
+            if (entry.Ring != null) entry.Ring.enabled = false;
+            if (entry.FocusTransform != null) entry.FocusTransform.localScale = entry.BaseScale;
+            if (entry.Glow != null)
+            {
+                entry.GlowTarget = 0f;
+                entry.GlowLevel = 0f;
+                Color c = entry.Glow.color;
+                c.a = 0f;
+                entry.Glow.color = c;
+                UiKit.SetActive(entry.Glow.gameObject, false);
+            }
+        }
+
+        private Selectable Resolve(UiScreenId screen, Entry self, Dictionary<string, Entry> map, string key)        {
             if (string.IsNullOrEmpty(key)) return self.Sel;   // 显式边界：指向自己 = 停住
             Entry target;
             if (map != null && map.TryGetValue(key, out target) && target != null && target.Sel != null) return target.Sel;
@@ -339,7 +415,7 @@ namespace PoseSnake.UI
                 // 回到同一个屏幕（例如关掉「比赛模式」弹层回到设置面板）：保留原焦点，别把人弹回列表顶部
                 if (_focused != null && _focused.Screen == _activeScreen && IsUsable(_focused))
                 {
-                    Select(_focused);
+                    Select(_focused, false);
                     return;
                 }
             }
@@ -373,7 +449,7 @@ namespace PoseSnake.UI
                 ClearFocus();
                 return;
             }
-            Select(target);
+            Select(target, false);   // 切屏落到默认焦点：不响（见 Select 的注释）
         }
 
         private Entry FindUsable(UiScreenId screen, string key)
@@ -395,9 +471,16 @@ namespace PoseSnake.UI
             return true;
         }
 
-        private void Select(Entry entry)
+        /// <summary>
+        /// 把焦点落到某个控件上。
+        /// <paramref name="audible"/> = 这次是玩家**自己按方向键走过来**的（要响一声 <see cref="SfxId.UiMove"/>）；
+        /// 切屏落到默认焦点 / 恢复原焦点一律传 false —— 「进屏就响一声」会被当成误触，也是一进设置就吵。
+        /// 另外焦点没真的变化（previous == entry）也不响：按住方向键顶在边界上不会连响。
+        /// </summary>
+        private void Select(Entry entry, bool audible)
         {
             if (entry == null) return;
+            Entry previous = _focused;
             EventSystem es = EventSystem.current;
             if (es != null && es.currentSelectedGameObject != entry.Sel.gameObject)
             {
@@ -405,6 +488,7 @@ namespace PoseSnake.UI
             }
             ApplyFocus(entry);
             EnsureVisible(entry.Sel);
+            if (audible && previous != entry) Sfx.Play(SfxId.UiMove);
         }
 
         private void ApplyFocus(Entry entry)
@@ -444,21 +528,105 @@ namespace PoseSnake.UI
             else if (entry.Kind == UiNavKind.Button || entry.Kind == UiNavKind.Stepper)
             {
                 entry.FocusTransform = entry.Sel.transform;
+                // 按钮的焦点可视化 = 独立光层（btn-sq_focusglow：本体区 alpha=0、外扩 46px、自带暗缝 + 青环 + 光晕）
+                BuildFocusGlow(entry);
             }
             // Focusable（人数卡片）：只描边，不缩放（卡片里的文字是兄弟节点，缩放会错位）
             if (entry.FocusTransform != null) entry.BaseScale = entry.FocusTransform.localScale;
         }
 
+        /// <summary>
+        /// 建按钮的焦点外发光层（2026-11-30 改版：**贴合按钮形状**）。
+        /// 旧实现是一张固定 416×128 / border 62 的九宫格（`button-glow`）铺满本体 + 16px：控件比贴图矮时
+        /// UGUI 只压上下两个切片 → 左右留 16px、上下被压到 12.4px、圆角还变成椭圆（rx 62 / ry 48），
+        /// 于是「光框」和「胶囊按钮」是两种形状，小按钮上尤其明显。
+        /// 现在交给 <see cref="UiKit.AddFocusGlow"/>：光层贴图按本体**实际显示尺寸**现生成
+        /// （圆角矩形距离场套原光层径向剖面，见 <see cref="UiSprites.FocusGlow"/>），
+        /// 所以光的外轮廓 = 本体轮廓向外均匀外扩 <see cref="UiArt.ButtonGlowPad"/>，任意尺寸都贴合；
+        /// 尺寸变化（切分辨率 / 布局调整）由 <see cref="UiButtonFit"/> 跟着重生成，不是每帧。
+        /// </summary>
+        private void BuildFocusGlow(Entry entry)
+        {
+            Image img = UiKit.AddFocusGlow(entry.Sel);
+            if (img == null) return;                 // 缺图 / 还没布局：退回 Outline 描边（SetFocusVisual 里判断）
+            entry.Glow = img;
+            entry.GlowLevel = 0f;
+            entry.GlowTarget = 0f;
+            _glowEntries.Add(entry);
+        }
+
         private void SetFocusVisual(Entry entry, bool on)
         {
             if (entry == null) return;
-            if (entry.Ring != null) entry.Ring.enabled = on;
+            if (entry.NoVisual) return;      // 全屏热区（主页「任意键」）刻意不画焦点：整屏描边没有任何信息量
+            // 有光层时不再叠 Outline：光层自带暗缝 + 青环，再叠一圈 4px 亮绿描边会把暗缝糊掉
+            if (entry.Ring != null) entry.Ring.enabled = on && entry.Glow == null;
             if (entry.FocusTransform != null)
             {
                 if (on) entry.FocusTransform.localScale = entry.BaseScale * FocusScale(entry.Kind);
                 else entry.FocusTransform.localScale = entry.BaseScale;
             }
             if (entry.Tint != null) entry.Tint.color = on ? UiKit.Lime : entry.TintBase;
+            if (entry.Glow != null)
+            {
+                entry.GlowTarget = on ? 1f : 0f;
+                if (on) UiKit.SetActive(entry.Glow.gameObject, true);
+            }
+        }
+
+        /// <summary>
+        /// 推进焦点光层的淡入淡出（每帧在 <see cref="Tick"/> 最前面调，**不受输入可用性影响**：
+        /// 输入探测失败时界面照样要有焦点高亮）。
+        /// 淡入 0.10s / ease-out（1-(1-t)³，用户口径 0.20s → 0.10s）；淡出 0.08s / ease-in（t²，先快后慢）。
+        /// level 归零后把节点 SetActive(false)，不留一个全透明 Image 在画布上。
+        /// </summary>
+        private void TickGlow(float dt)
+        {
+            for (int i = 0; i < _glowEntries.Count; i++)
+            {
+                Entry entry = _glowEntries[i];
+                if (entry == null || entry.Glow == null) continue;
+                if (Mathf.Approximately(entry.GlowLevel, entry.GlowTarget))
+                {
+                    if (entry.GlowTarget <= 0f && entry.Glow.gameObject.activeSelf)
+                        UiKit.SetActive(entry.Glow.gameObject, false);
+                    continue;
+                }
+                bool fadingIn = entry.GlowTarget > entry.GlowLevel;
+                float duration = fadingIn ? GlowFadeInSec : GlowFadeOutSec;
+                float stepSec = Mathf.Max(0.0001f, duration);
+                float delta = Mathf.Max(0f, dt);
+                entry.GlowLevel = Mathf.MoveTowards(entry.GlowLevel, entry.GlowTarget, delta / stepSec);
+                float alpha = fadingIn
+                    ? 1f - Mathf.Pow(1f - entry.GlowLevel, 3f)          // ease-out
+                    : entry.GlowLevel * entry.GlowLevel;                // ease-in（淡出）
+                Color c = entry.Glow.color;
+                c.a = alpha;
+                entry.Glow.color = c;
+                if (fadingIn)
+                {
+                    entry.GlowInSec += delta;
+                    entry.GlowInFrames++;
+                }
+                else
+                {
+                    entry.GlowInSec = 0f;
+                    entry.GlowInFrames = 0;
+                }
+                if (entry.GlowLevel <= 0f) UiKit.SetActive(entry.Glow.gameObject, false);
+#if UNITY_EDITOR
+                // 只服务验收取证（打包后这段不参与编译）：淡入到 1 时打一行「累计 dt / 帧数」，
+                // 这是「0.10s 内到位」的运行时实测值 —— 不靠肉眼也不靠编辑器墙钟。
+                if (fadingIn && entry.GlowLevel >= 1f)
+                {
+                    Debug.Log("[UiNav] 焦点发光淡入完成 key=" + entry.Key
+                        + " 累计dt=" + entry.GlowInSec.ToString("0.000")
+                        + "s/" + GlowFadeInSec.ToString("0.00") + "s 帧=" + entry.GlowInFrames);
+                    entry.GlowInSec = 0f;
+                    entry.GlowInFrames = 0;
+                }
+#endif
+            }
         }
 
         private static float FocusScale(UiNavKind kind)
@@ -520,6 +688,8 @@ namespace PoseSnake.UI
         /// <summary>每帧唯一入口：焦点兜底 → 读 D-pad / OK / Back → 更新高亮。</summary>
         public void Tick(float realDt)
         {
+            // 焦点光层动画先推进：即使输入探测失败 / 当前无屏幕，已经在淡的光也要收干净
+            TickGlow(realDt);
             if (_activeScreen == UiScreenId.None) return;
             if (!_inputProbed) ProbeInput();
             if (!_legacyOk) return;
@@ -540,7 +710,11 @@ namespace PoseSnake.UI
                 }
 
                 ReadDirectional(realDt);
-                HandleSubmit(realDt);
+                if (DynamicSubmit != null)
+                {
+                    if (AnyConfirmDown && Time.unscaledTime >= _submitLockUntil) DynamicSubmit();
+                }
+                else HandleSubmit(realDt);
 
 #if UNITY_EDITOR
                 // 开发后门（仅编辑器）：L = 立刻导出体感日志。打包后这段不参与编译。
@@ -691,6 +865,7 @@ namespace PoseSnake.UI
 
         private void Step(UiNavDirection dir)
         {
+            if (DynamicMove != null) { DynamicMove(dir); return; }
             UiScreenSpec spec = UiNavSpec.Get(_activeScreen);
             if (spec == null || spec.Focusless) return;
 
@@ -731,7 +906,7 @@ namespace PoseSnake.UI
                 ResolveFocus(true);
                 return;
             }
-            Select(target);
+            Select(target, true);   // 玩家按方向键真的走了一格：响一声 UiMove
         }
 
         private static void AdjustSlider(Slider slider, int sign)

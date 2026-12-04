@@ -7,27 +7,34 @@ namespace PoseSnake.Audio
     /// 音效播放器（静态单例）：**首次用到时惰性建宿主 + 合成 clip 并缓存，之后每帧零分配**。
     /// 玩法职责：
     ///   · 内部维护 <see cref="SourceCount"/>（6）个 <see cref="AudioSource"/> 轮转：
-    ///     优先挑一个空闲的，全都占着才从轮转指针处顶掉最早的那条 —— 同一帧连吃三颗豆 / 同时拾取 + 死亡都不会互相截断；
-    ///   · clip 全部由 <see cref="SfxSynth"/> 用代码合成（工程里没有任何音频资源），只在初始化时算一次；
+    ///     优先挑一个空闲的，全都占着才从轮转指针处顶掉最早的那条 —— 同时拾取 + 死亡不会互相截断；
+    ///   · 旧音效仍由 <see cref="SfxSynth"/> 合成；吃豆和音乐使用原创资源，独立声源；
     ///   · 「静音」开关存在 <c>PlayerPrefs.poseSnakeMute</c>（1 = 静音），启动时读一次；
     ///     静音时 <see cref="Play"/> 直接返回（连 AudioSource 都不碰），并掐掉正在响的尾巴 + 把
     ///     <c>AudioListener.volume</c> 归零，BGM 也一起静；
+    ///   · 「背景音乐」开关存在 <c>PlayerPrefs.poseSnakeBgm</c>（1 = 开，**缺键 = 1 = 开**），启动时读一次并按存档恢复
+    ///     （<see cref="BgmWanted"/>）；静音只是"暂时不出声"（<c>AudioListener.volume = 0</c>），取消静音会接着播；
     ///   · 宿主是 <c>DontDestroyOnLoad</c> 的 <c>[Sfx]</c> 对象；场景里没有 AudioListener 时顺手补一个
     ///     （本工程此前 0 个 AudioSource，也就没人加监听器 —— 没有监听器 = 全场无声 + 一条 warning）。
     /// 性能：<see cref="Play"/> 里只有 bool 判断、数组下标、一次原生 <c>isPlaying</c> 查询与 <c>Play()</c>，
     /// 没有 new / 没有装箱 / 没有 LINQ / 没有字符串拼接（日志只在初始化与静音切换时打）。
-    /// 不做：不每帧 Tick（不需要）、不做 3D 摆位、不写音频文件、不碰 Resources。
+    /// 不做：不每帧 Tick（不需要）、不做 3D 摆位、不写音频文件。
     /// </summary>
     public static class Sfx
     {
         /// <summary>静音设置的 PlayerPrefs 键：1 = 静音，缺键 / 0 = 有声。</summary>
         public const string MutePrefKey = "poseSnakeMute";
 
+        /// <summary>背景音乐开关的 PlayerPrefs 键：1 = 开，**缺键 = 1 = 开**（默认开，首次启动就播）；0 = 玩家显式关掉。</summary>
+        public const string BgmPrefKey = "poseSnakeBgm";
+
         /// <summary>轮转的 AudioSource 个数（4~6 足够：一帧最多同时"吃 + 拾取 + 死"三档）。</summary>
         public const int SourceCount = 6;
 
-        /// <summary>BGM 的播放音量（垫底用；音效自身峰值已经在合成时定好了）。</summary>
-        private const float MusicVolume = 0.35f;
+        private const double PelletMinInterval = 0.075;
+        private static AudioClip _pellet;
+        private static AudioSource _pelletVoice;
+        private static double _pelletNext;
 
         /// <summary>音频宿主的对象名（Hierarchy 里一眼能找到；也是域重载后找回 / 清掉的依据）。</summary>
         public const string HostObjectName = "[Sfx]";
@@ -35,7 +42,7 @@ namespace PoseSnake.Audio
         private static GameObject _host;
         private static AudioClip[] _clips;
         private static AudioSource[] _sources;
-        private static AudioSource _music;
+        private static SfxMusic _music;
         private static int _next;
         private static bool _ready;
         private static bool _failed;
@@ -85,6 +92,9 @@ namespace PoseSnake.Audio
             _clips = null;
             _sources = null;
             _music = null;
+            _pellet = null;
+            _pelletVoice = null;
+            _pelletNext = 0;
             _next = 0;
             _ready = false;
             _failed = false;
@@ -95,8 +105,8 @@ namespace PoseSnake.Audio
 
         /// <summary>
         /// 启动自检：读存档 + 合成 clip + 打一条 <c>[Sfx] 初始化完成：N 个 clip / 静音=false</c> 日志。
-        /// 为什么在启动就做：不看代码的人也能"一进 Play 就确定有没有声音"；合成 7 个短音只占亚毫秒级，
-        /// 而且**不含 BGM**（BGM 只在显式 <see cref="PlayBgm"/> 时才生成，不拖启动）。
+        /// 为什么在启动就做：不看代码的人也能"一进 Play 就确定有没有声音"；合成 7 个短音只占亚毫秒级。
+        /// BGM 默认开（缺键 = 1），初始化末尾按静音和开关起播。
         /// </summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoInit()
@@ -152,7 +162,15 @@ namespace PoseSnake.Audio
                     _sources[i] = source;
                 }
 
-                int count = (int)SfxId.Count;
+                _music = new SfxMusic(_host);
+                _pellet = Resources.Load<AudioClip>(SfxMusic.ResourceRoot + "Pellet");
+                if (_pellet == null) Debug.LogError("[SnakeAudio] missing pellet clip");
+                _pelletVoice = _host.AddComponent<AudioSource>();
+                _pelletVoice.playOnAwake = false;
+                _pelletVoice.spatialBlend = 0f;
+                _pelletVoice.clip = _pellet;
+
+                int count = (int)SfxId.PlayerPellet;
                 _clips = new AudioClip[count];
                 int built = 0;
                 for (int i = 0; i < count; i++)
@@ -164,7 +182,7 @@ namespace PoseSnake.Audio
                 ApplyMute();
                 Debug.Log("[Sfx] 初始化完成：" + built + " 个 clip / 静音=" + (_muted ? "true" : "false"));
                 Debug.Log("[Sfx] 采样率 " + SfxSynth.SampleRate() + " Hz · AudioSource " + SourceCount
-                    + " 个轮转 · 宿主 [" + _host.name + "]（全部音效代码合成，无音频资源）");
+                    + " 个轮转 · 宿主 [" + _host.name + "]（另有独立 BGM 和吃豆声源）");
                 return true;
             }
             catch (Exception e)
@@ -199,8 +217,13 @@ namespace PoseSnake.Audio
         /// </summary>
         public static void Play(SfxId id)
         {
-            if (_muted) return;
-            if (!EnsureReady()) return;
+            if (Muted || !EnsureReady()) return;
+
+            if (id == SfxId.PlayerPellet || id == SfxId.PlayerGoldPellet)
+            {
+                PlayPellet(id == SfxId.PlayerGoldPellet);
+                return;
+            }
 
             int index = (int)id;
             if (index < 0 || index >= _clips.Length) return;
@@ -211,6 +234,16 @@ namespace PoseSnake.Audio
             if (source == null) return;
             source.clip = clip;
             source.Play();
+        }
+
+        private static void PlayPellet(bool gold)
+        {
+            // 不抢普通音效的声道，也不截掉前一记；同帧只接收一次，防高频叠加。
+            double now = AudioSettings.dspTime;
+            if (_pellet == null || _pelletVoice.isPlaying || now < _pelletNext) return;
+            _pelletNext = now + PelletMinInterval;
+            _pelletVoice.volume = gold ? 0.68f : 0.50f;
+            _pelletVoice.Play();
         }
 
         /// <summary>
@@ -246,6 +279,12 @@ namespace PoseSnake.Audio
         /// <summary>掐掉所有正在响的声音（切静音 / 整屏离开时用）。</summary>
         public static void StopAll()
         {
+            StopEffects();
+            if (_music != null) _music.Stop();
+        }
+
+        private static void StopEffects()
+        {
             if (_sources != null)
             {
                 for (int i = 0; i < _sources.Length; i++)
@@ -253,7 +292,8 @@ namespace PoseSnake.Audio
                     if (_sources[i] != null) _sources[i].Stop();
                 }
             }
-            if (_music != null) _music.Stop();
+            if (_pelletVoice != null) _pelletVoice.Stop();
+            _pelletNext = 0;
         }
 
         // ------------------------------------------------------------------
@@ -272,7 +312,7 @@ namespace PoseSnake.Audio
 
         /// <summary>
         /// 设置静音并立刻落盘（只在玩家显式切换时调；别每帧调 —— 会每次 PlayerPrefs.Save 写盘）。
-        /// 静音时同时掐掉正在响的音效与 BGM，并把 AudioListener 音量归零；
+        /// 静音时掐掉正在响的音效、暂停 BGM，并把 AudioListener 音量归零；
         /// 取消静音时恢复 BGM（如果之前要求过播）。
         /// </summary>
         public static void SetMuted(bool muted)
@@ -299,19 +339,22 @@ namespace PoseSnake.Audio
             SetMuted(!Muted);
         }
 
-        /// <summary>把当前静音状态落到音频输出：静音 = 停掉所有声源 + 监听器音量 0。</summary>
+        /// <summary>
+        /// 把当前静音状态落到音频输出：静音 = 停掉音效、暂停音乐 + 监听器音量 0。
+        /// 取消静音 = 音量回 1，并且如果 BGM 开关是开的（<see cref="BgmWanted"/>）就把 BGM 接着放。
+        /// </summary>
         private static void ApplyMute()
         {
             AudioListener.volume = _muted ? 0f : 1f;
-            if (_muted)
-            {
-                StopAll();
-                return;
-            }
-            if (_musicWanted) StartMusic();
+            if (_muted) StopEffects();
+            if (_music != null) _music.Refresh(_musicWanted, _muted);
         }
 
-        /// <summary>从 PlayerPrefs 读一次静音（幂等；读失败 / 没有键都当"有声"）。</summary>
+        /// <summary>
+        /// 从 PlayerPrefs 读一次静音 + BGM 开关（幂等；读失败 / 没有键都当"有声 + BGM 开"）。
+        /// BGM 只在这里把 <c>_musicWanted</c> 恢复成存档值：<see cref="EnsureReady"/> 的末尾会调
+        /// <see cref="ApplyMute"/>，那里在 <c>_ready</c> 已就绪的情况下顺手把 BGM 起起来（= 缺键默认开，进游戏就响）。
+        /// </summary>
         private static void LoadPrefs()
         {
             if (_prefsLoaded) return;
@@ -319,22 +362,24 @@ namespace PoseSnake.Audio
             try
             {
                 _muted = PlayerPrefs.GetInt(MutePrefKey, 0) != 0;
+                _musicWanted = PlayerPrefs.GetInt(BgmPrefKey, 1) != 0;   // 缺键 = 1 = 开（首次进游戏就有 BGM）
             }
             catch (Exception)
             {
                 _muted = false;
+                _musicWanted = true;    // 与缺键默认一致：读档失败也按"首次启动 = BGM 开"
             }
             AudioListener.volume = _muted ? 0f : 1f;
         }
 
         // ------------------------------------------------------------------
-        // BGM（可选；默认不启动，不占启动时间）
+        // BGM（保留原存档开关）
         // ------------------------------------------------------------------
 
         /// <summary>
-        /// 开始循环 BGM（首次调用时才合成 8 秒垫底音，约几毫秒；之后复用）。
-        /// **默认没人调用 = 完全没 BGM**：本工程的 Boot 不在音频模块的改动范围里，
-        /// 需要的话在标题页 / 进局处各加一行 <c>Sfx.PlayBgm()</c>（详见交付回报的接线清单）。
+        /// 打开当前阶段的循环 BGM。
+        /// 默认开（缺键 = 1）：启动时由 <see cref="LoadPrefs"/> + <see cref="ApplyMute"/> 自动走到这里，
+        /// 玩家显式开关的入口是 <see cref="SetBgm"/>，正常流程不需要别人手动调本方法。
         /// </summary>
         public static void PlayBgm()
         {
@@ -342,7 +387,7 @@ namespace PoseSnake.Audio
             _musicWanted = true;
             if (_muted) return;
             if (!EnsureReady()) return;
-            StartMusic();
+            _music.Refresh(_musicWanted, _muted);
         }
 
         /// <summary>停 BGM（静音开关不调它：静音只是"暂时不出声"，取消静音会接着放）。</summary>
@@ -352,28 +397,58 @@ namespace PoseSnake.Audio
             if (_music != null) _music.Stop();
         }
 
-        /// <summary>是否"要求过"播 BGM（与是否正在响无关：静音期间仍然为 true）。</summary>
-        public static bool BgmWanted
+        /// <summary>
+        /// 设置「背景音乐」开关并立刻落盘（设置面板 / 以后别的入口都只走这一处）。
+        /// 打开 = <see cref="PlayBgm"/>（静音期间只记下"想要"，取消静音会接着放）；关闭 = <see cref="StopBgm"/>。
+        /// 默认开：没有存档键时读出来是 1，所以第一次进游戏就会自动响（静音开着时仍不出声，见 <see cref="ApplyMute"/>）。
+        /// </summary>
+        public static void SetBgm(bool on)
         {
-            get { return _musicWanted; }
+            LoadPrefs();
+            if (on) PlayBgm();
+            else StopBgm();
+            try
+            {
+                PlayerPrefs.SetInt(BgmPrefKey, on ? 1 : 0);
+                PlayerPrefs.Save();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Sfx] 背景音乐设置写档失败（本次仍生效，下次启动会丢）："
+                    + e.GetType().Name + ": " + e.Message);
+            }
+            Debug.Log("[Sfx] BGM=" + (on ? "开" : "关") + " · 存档键 PlayerPrefs." + BgmPrefKey);
         }
 
-        private static void StartMusic()
+        /// <summary>
+        /// BGM 开关的当前值（= 存档值；第一次读时从 PlayerPrefs 载入，缺键 = 开）。
+        /// 与"是否正在响"无关：静音期间仍然为 true —— 面板显示的就是玩家的意图。
+        /// </summary>
+        public static bool BgmWanted
         {
-            if (!_ready || _host == null) return;
-            if (_music == null)
+            get
             {
-                AudioClip clip = SfxMusic.Build();
-                if (clip == null) return;
-                _music = _host.AddComponent<AudioSource>();
-                _music.playOnAwake = false;
-                _music.loop = true;
-                _music.spatialBlend = 0f;
-                _music.volume = MusicVolume;
-                _music.clip = clip;
-                Debug.Log("[Sfx] BGM 已生成：" + SfxMusic.LoopSec + " 秒循环（Am-F-C-G 四和弦，代码合成）· 音量 " + MusicVolume);
+                LoadPrefs();
+                return _musicWanted;
             }
-            if (!_music.isPlaying) _music.Play();
+        }
+
+        internal static void EnterMenuMusic()
+        {
+            if (!EnsureReady()) return;
+            _music.Select(MusicTrack.Menu, false, _musicWanted, _muted);
+        }
+
+        internal static void EnterRoundMusic(bool demon)
+        {
+            if (!EnsureReady()) return;
+            _music.Select(demon ? MusicTrack.Demon : MusicTrack.Classic, true, _musicWanted, _muted);
+        }
+
+        internal static void SetRoundMusicPaused(bool paused)
+        {
+            if (!EnsureReady()) return;
+            _music.SetPaused(paused, _musicWanted, _muted);
         }
     }
 }

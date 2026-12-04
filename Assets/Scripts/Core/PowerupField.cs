@@ -5,7 +5,7 @@ using PoseSnake.Config;
 namespace PoseSnake.Core
 {
     /// <summary>
-    /// 一个场上道具的只读数据（加速 / 磁铁）。
+    /// 一个场上道具的只读数据。
     /// 玩法职责：把"位置、类型、图标半径、配色与标签、表现用种子"交给表现层；拾取规则由世界层用蛇身半径 + Powerups.PickupRadius 判定。
     /// </summary>
     public struct PowerupEntry
@@ -19,7 +19,7 @@ namespace PoseSnake.Core
         /// <summary>图标半径（Powerups.Radius，纯表现；拾取判定不看它）。</summary>
         public float Radius;
 
-        /// <summary>类型：加速 / 磁铁。</summary>
+        /// <summary>道具类型。</summary>
         public PowerupType Type;
 
         /// <summary>配色（#RRGGBB）：加速 #FFD93D、磁铁 #5BC8FF。</summary>
@@ -42,7 +42,7 @@ namespace PoseSnake.Core
     }
 
     /// <summary>
-    /// 道具池：场上恒定 7 个、被拿走后隔 5 秒补一个、优先补场上较少的那一类，全场（含 AI）都能拾取。
+    /// 道具池：场上目标 9 个、被拿走后隔 5 秒补一个、优先补场上较少的那一类，全场（含 AI）都能拾取。
     /// 玩法职责：道具的刷新节奏与拾取判定；加速 / 磁铁的数值效果由蛇实体（增益计时）与世界层（磁铁拉食物）分别落实。
     /// </summary>
     public sealed class PowerupField
@@ -52,6 +52,7 @@ namespace PoseSnake.Core
 
         private readonly List<PowerupEntry> _items;
         private readonly DeterministicRng _rng;
+        private readonly int[] _typeCounts = new int[GameConfig.Powerups.TypeCount];
         private float _spawnTimer;
         private int _nextId = 1;
 
@@ -61,7 +62,7 @@ namespace PoseSnake.Core
             get { return _items; }
         }
 
-        /// <summary>当前场上道具数（被拿走后会短暂低于 7）。</summary>
+        /// <summary>当前场上道具数（被拿走后会短暂低于目标量）。</summary>
         public int Count
         {
             get { return _items.Count; }
@@ -96,7 +97,7 @@ namespace PoseSnake.Core
 
         /// <summary>
         /// 维持总量（真实时间）：满员时把倒计时压回 SpawnSec，不满则每 SpawnSec 秒补一个。
-        /// 补位优先选场上数量较少的那一类，保证两种道具都能见到。
+        /// 补位优先选场上数量较少的那一类，保证所有道具都能见到。
         /// </summary>
         public void Ensure(float realDt, IReadOnlyList<ISnake> snakes)
         {
@@ -161,21 +162,26 @@ namespace PoseSnake.Core
             return MakeEntry(type, pos.x, pos.y);
         }
 
-        /// <summary>类型选择：场上加速少就补加速、磁铁少就补磁铁、一样多就 50/50。</summary>
+        /// <summary>在场数量最少的类里均匀抽签。所有类型都由一条独立的道具随机流抽出。</summary>
         private PowerupType PickType()
         {
-            int nb = 0;
-            int nm = 0;
-            for (int i = 0; i < _items.Count; i++)
+            System.Array.Clear(_typeCounts, 0, _typeCounts.Length);
+            for (int i = 0; i < _items.Count; i++) _typeCounts[(int)_items[i].Type]++;
+            int min = int.MaxValue;
+            int ties = 0;
+            for (int i = 0; i < _typeCounts.Length; i++)
             {
-                if (_items[i].Type == PowerupType.Boost) nb++;
-                else nm++;
+                int count = _typeCounts[i];
+                if (count < min) { min = count; ties = 1; }
+                else if (count == min) ties++;
             }
-            if (nb < nm) return PowerupType.Boost;
-            if (nm < nb) return PowerupType.Magnet;
-            return _rng.NextFloat() < 0.5f ? PowerupType.Boost : PowerupType.Magnet;
+            int pick = ties > 1 ? Mathf.Min(ties - 1, (int)(_rng.NextFloat() * ties)) : 0;
+            for (int i = 0; i < _typeCounts.Length; i++)
+            {
+                if (_typeCounts[i] == min && pick-- == 0) return (PowerupType)i;
+            }
+            throw new System.InvalidOperationException("Powerup pool has no types.");
         }
-
         /// <summary>刷新位置：离边界至少 SpawnMargin、离所有蛇头至少 MinDistFromSnake，12 次失败就放宽距离要求。</summary>
         private Vector2 RandomPosition(IReadOnlyList<ISnake> snakes)
         {
@@ -218,17 +224,49 @@ namespace PoseSnake.Core
             p.Y = y;
             p.Type = type;
             p.Radius = GameConfig.Powerups.Radius;
-            if (type == PowerupType.Boost)
+            switch (type)
             {
-                p.Color = GameConfig.Powerups.Boost.Color;
-                p.Label = GameConfig.Powerups.Boost.Label;
-                p.DurationSec = GameConfig.Powerups.Boost.DurationSec;
-            }
-            else
-            {
-                p.Color = GameConfig.Powerups.Magnet.Color;
-                p.Label = GameConfig.Powerups.Magnet.Label;
-                p.DurationSec = GameConfig.Powerups.Magnet.DurationSec;
+                case PowerupType.Boost:
+                    p.Color = GameConfig.Powerups.Boost.Color;
+                    p.Label = GameConfig.Powerups.Boost.Label;
+                    p.DurationSec = GameConfig.Powerups.Boost.DurationSec;
+                    break;
+                case PowerupType.Magnet:
+                    p.Color = GameConfig.Powerups.Magnet.Color;
+                    p.Label = GameConfig.Powerups.Magnet.Label;
+                    p.DurationSec = GameConfig.Powerups.Magnet.DurationSec;
+                    break;
+                case PowerupType.Shield:
+                    p.Color = GameConfig.Powerups.Shield.Color;
+                    p.Label = GameConfig.Powerups.Shield.Label;
+                    p.DurationSec = GameConfig.Powerups.Shield.DurationSec;
+                    break;
+                case PowerupType.LightBody:
+                    p.Color = GameConfig.Powerups.LightBody.Color;
+                    p.Label = GameConfig.Powerups.LightBody.Label;
+                    p.DurationSec = GameConfig.Powerups.LightBody.DurationSec;
+                    break;
+                case PowerupType.SharpTurn:
+                    p.Color = GameConfig.Powerups.SharpTurn.Color;
+                    p.Label = GameConfig.Powerups.SharpTurn.Label;
+                    p.DurationSec = GameConfig.Powerups.SharpTurn.DurationSec;
+                    break;
+                case PowerupType.Gluttony:
+                    p.Color = GameConfig.Powerups.Gluttony.Color;
+                    p.Label = GameConfig.Powerups.Gluttony.Label;
+                    p.DurationSec = GameConfig.Powerups.Gluttony.DurationSec;
+                    break;
+                case PowerupType.PoisonSpike:
+                    p.Color = GameConfig.Powerups.PoisonSpike.Color;
+                    p.Label = GameConfig.Powerups.PoisonSpike.Label;
+                    p.DurationSec = GameConfig.Powerups.PoisonSpike.DurationSec;
+                    break;
+                case PowerupType.Repulsion:
+                    p.Color = GameConfig.Powerups.Repulsion.Color;
+                    p.Label = GameConfig.Powerups.Repulsion.Label;
+                    p.DurationSec = GameConfig.Powerups.Repulsion.DurationSec;
+                    break;
+                default: throw new System.ArgumentOutOfRangeException("type");
             }
             p.Seed = _rng.NextFloat() * 100f;
             return p;

@@ -14,8 +14,12 @@ namespace PoseSnake.UI
     /// </summary>
     public sealed class ResultStageOverlay
     {
-        /// <summary>对象池大小：8 个名次牌 + 最多 12 条刻度数字 + 1 条「突破屏幕！」。</summary>
-        private const int PoolSize = 24;
+        /// <summary>
+        /// 对象池大小：8 根柱子 × 3 行（名次 / 名称 / 节数）= 24，加上最多约 20 条刻度数字
+        /// （长局每节像素小、可见刻度多）与 1 条「突破屏幕！」，64 是留足余量的上限。
+        /// 池子不够时 Apply 会把多出来的标签直接丢掉（最后几条刻度 / 柱顶文字会消失），所以给宽一点。
+        /// </summary>
+        private const int PoolSize = 64;
 
         private sealed class Item
         {
@@ -139,9 +143,16 @@ namespace PoseSnake.UI
                 it.Text.alignment = anchor;
             }
 
-            // 尺寸：文字实际宽度 + 两侧内缩（名次牌 7px / 「突破屏幕！」16px）
-            float padX = lab.Kind == ResultStage.LabelBreak ? 16f : (lab.Capsule ? 7f : 4f);
-            float height = lab.Kind == ResultStage.LabelBreak ? 34f : lab.SizePx * 1.6f;
+            // 尺寸：文字实际宽度 + 两侧内缩（名次牌 7px / 「突破屏幕！」16px）。
+            // 柱顶三行文字（LabelHeadTag）的行盒高 = 字号 × ResultStage.TagLineHeightMul = 1.15：
+            // 三块行盒上下相贴，视觉行距就是 1.15 倍字号（用户 2026-11-26 口径）；行盒只是背板尺寸，
+            // Text 是 stretch + Overflow，字形一个像素没动。
+            // 柱顶文字不再垫胶囊底，左右内缩给 0：每行宽度 = 文字实际宽，舞台按「列距 − 6」截名字，
+            // 留出的 6px 就是相邻两组之间的最小缝。
+            float padX = lab.Kind == ResultStage.LabelBreak ? 16f
+                : (lab.Kind == ResultStage.LabelHeadTag ? (lab.Capsule ? 7f : 0f) : (lab.Capsule ? 7f : 4f));
+            float height = lab.Kind == ResultStage.LabelBreak ? 34f
+                : (lab.Kind == ResultStage.LabelHeadTag ? lab.SizePx * ResultStage.TagLineHeightMul : lab.SizePx * 1.6f);
             float width = it.Text.preferredWidth + padX * 2f;
             if (width < 24f) width = 24f;
             it.Root.sizeDelta = new Vector2(width, height);

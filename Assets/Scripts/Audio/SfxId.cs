@@ -41,7 +41,10 @@ namespace PoseSnake.Audio
         /// <summary>最后 10 秒的每秒一声：三角波 880 Hz，音量 0.16 峰值，整段 0.14s（原版只有一次提示，这里按需求做成秒针）。</summary>
         Countdown = 6,
 
-        /// <summary>哨兵：**不是音效**，只用来数一共几个 id（缓存数组长度 / 自检循环上界）。</summary>
-        Count = 7
+        /// <summary>实际玩家吃豆与金果专用；共享同一个原创音效。</summary>
+        PlayerPellet = 7,
+        PlayerGoldPellet = 8,
+
+        Count = 9
     }
 }

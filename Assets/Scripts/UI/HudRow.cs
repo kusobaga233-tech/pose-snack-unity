@@ -26,8 +26,11 @@ namespace PoseSnake.UI
         /// <summary>本局峰值节数（结算「最长」用）。</summary>
         public int PeakLength;
 
-        /// <summary>本局吞并次数（结算自己那一格的「吞 N」）。</summary>
+        /// <summary>本局击杀次数（全部击杀：侧撞、围杀、正面吞并都算）。界面不展示，只做统计。</summary>
         public int Kills;
+
+        /// <summary>本局正面吞并次数（头撞头且长短分明）；界面若展示「吞并 / 吞 N」，读的是它。</summary>
+        public int Swallows;
 
         /// <summary>本局死亡次数（结算自己那一格的「死 M」）。</summary>
         public int Deaths;

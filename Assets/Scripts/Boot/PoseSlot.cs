@@ -140,6 +140,9 @@ namespace PoseSnake.Boot
             get { return _active != null ? _active.Frame : default(PosePersonFrame); }
         }
 
+        internal void SetReadySample(ReadySkeletonSample sample) { if (_sdk != null) _sdk.ReadySample = sample; }
+        internal void ClearReadySeat() { if (_sdk != null) _sdk.InvalidatePreparedSeat(); }
+
         /// <summary>采样一帧（无来源时返回空信号）。</summary>
         public PoseSignal Sample(float realDt)
         {

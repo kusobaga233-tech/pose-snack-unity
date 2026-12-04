@@ -10,7 +10,7 @@ namespace PoseSnake.Audio
     ///   · 口径与原版 <c>fx.js</c> 完全一致（第 480~573 行）：**只有玩家自己的事才出声**，
     ///     AI 吃豆 / AI 拾取 / AI 之间互杀一律静音 —— 画面干净，声音也不吵；
     ///   · 映射表：
-    ///     <c>Food</c>(Own) → <see cref="SfxId.Eat"/>；<c>BigFood</c>(Own) → <see cref="SfxId.EatBig"/>；
+    ///     <c>Food</c>(Own) → <see cref="SfxId.PlayerPellet"/>；<c>BigFood</c>(Own) → <see cref="SfxId.PlayerGoldPellet"/>；
     ///     <c>Pickup</c>(Own) → <see cref="SfxId.Pickup"/>；<c>Death</c>(Own) → <see cref="SfxId.Death"/>；
     ///     <c>Kill</c>(Own) → <see cref="SfxId.EatBig"/>（原版 <c>explodeDeath</c> 里 killerIsPlayer 走的正是 <c>sfx.eat(true)</c>）；
     ///     其余事件（FloatText / LastCall / RoundOver）不出声；
@@ -50,10 +50,10 @@ namespace PoseSnake.Audio
             switch (e.Kind)
             {
                 case WorldEventKind.Food:
-                    id = SfxId.Eat;
+                    id = SfxId.PlayerPellet;
                     return e.Own;
                 case WorldEventKind.BigFood:
-                    id = SfxId.EatBig;
+                    id = SfxId.PlayerGoldPellet;
                     return e.Own;
                 case WorldEventKind.Pickup:
                     id = SfxId.Pickup;
@@ -75,9 +75,9 @@ namespace PoseSnake.Audio
         /// 最后 10 秒的秒针：每跨过一整秒响一声 <see cref="SfxId.Countdown"/>。
         /// 每帧调一次即可（暂停时世界时间不动 → 秒数不变 → 不会重复响）。
         /// </summary>
-        public static void TickCountdown(bool timed, float timeLeftSec)
+        public static void TickCountdown(float timeLeftSec)
         {
-            if (!timed || timeLeftSec <= 0f || timeLeftSec > CountdownWindowSec)
+            if (timeLeftSec <= 0f || timeLeftSec > CountdownWindowSec)
             {
                 _lastCountdownSecond = int.MinValue;
                 return;

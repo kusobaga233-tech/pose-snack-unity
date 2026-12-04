@@ -1,112 +1,78 @@
 [
- {
-  "id": "a1_spicy",
-  "name": "A1_spicy",
-  "bodyColor": [
-   226,
-   137,
-   71
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "a2_shy",
-  "name": "A2_shy",
-  "bodyColor": [
-   128,
-   200,
-   187
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "a3_gym",
-  "name": "A3_gym",
-  "bodyColor": [
-   129,
-   204,
-   97
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "a4_drama",
-  "name": "A4_drama",
-  "bodyColor": [
-   185,
-   80,
-   193
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "a5_lazy",
-  "name": "A5_lazy",
-  "bodyColor": [
-   113,
-   189,
-   179
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "b1_boba",
-  "name": "B1_boba",
-  "bodyColor": [
-   161,
-   110,
-   209
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "b2_selfie",
-  "name": "B2_selfie",
-  "bodyColor": [
-   182,
-   172,
-   173
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "b3_miser",
-  "name": "B3_miser",
-  "bodyColor": [
-   207,
-   167,
-   67
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "b4_gamer",
-  "name": "B4_gamer",
-  "bodyColor": [
-   121,
-   136,
-   227
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "b5_diva",
-  "name": "B5_diva",
-  "bodyColor": [
-   209,
-   133,
-   174
-  ],
-  "headFrac": 0.5614
- },
- {
-  "id": "c1_panda",
-  "name": "熬夜熊猫",
-  "bodyColor": [
-   158,
-   158,
-   164
-  ],
-  "headFrac": 0.5614
- }
+  {
+    "id": "shocked",
+    "name": "震惊蛇",
+    "bodyColor": [
+      255,
+      217,
+      61
+    ],
+    "avatar": "UI/avatar-shocked",
+    "legacyIds": "a1_spicy|b3_miser"
+  },
+  {
+    "id": "glitch",
+    "name": "故障蛇",
+    "bodyColor": [
+      165,
+      92,
+      255
+    ],
+    "avatar": "UI/avatar-glitch",
+    "legacyIds": "a4_drama|b1_boba"
+  },
+  {
+    "id": "lowpoly",
+    "name": "几何蛇",
+    "bodyColor": [
+      77,
+      239,
+      168
+    ],
+    "avatar": "UI/avatar-lowpoly",
+    "legacyIds": "a3_gym|a5_lazy"
+  },
+  {
+    "id": "pixel",
+    "name": "像素蛇",
+    "bodyColor": [
+      165,
+      92,
+      255
+    ],
+    "avatar": "UI/avatar-pixel",
+    "legacyIds": "b2_selfie|b4_gamer"
+  },
+  {
+    "id": "neon",
+    "name": "霓虹蛇",
+    "bodyColor": [
+      46,
+      230,
+      200
+    ],
+    "avatar": "UI/avatar-neon",
+    "legacyIds": "a2_shy|b5_diva"
+  },
+  {
+    "id": "block",
+    "name": "方块蛇",
+    "bodyColor": [
+      255,
+      158,
+      92
+    ],
+    "avatar": "UI/avatar-block",
+    "legacyIds": "c1_panda"
+  },
+  {
+    "id": "default",
+    "name": "默认（经典）",
+    "bodyColor": [
+      182,
+      255,
+      87
+    ],
+    "avatar": "UI/avatar-default"
+  }
 ]

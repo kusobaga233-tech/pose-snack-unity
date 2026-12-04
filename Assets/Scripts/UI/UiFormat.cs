@@ -30,10 +30,9 @@ namespace PoseSnake.UI
         private static readonly char[] Digit = new char[24];
         private const string Dash = "-";
 
-        /// <summary>剩余时间 → m:ss（无尽档 ∞）：0→0:00、59.2→1:00、120→2:00（向上取整，与 Web 版一致）。</summary>
-        public static string RoundTime(float seconds, bool timed)
+        /// <summary>剩余时间 → m:ss：0→0:00、59.2→1:00、120→2:00（向上取整，与 Web 版一致；限时是唯一形态）。</summary>
+        public static string RoundTime(float seconds)
         {
-            if (!timed) return "∞";
             int total = CeilSeconds(seconds);
             Buf.Length = 0;
             AppendInt(total / 60);
@@ -43,9 +42,8 @@ namespace PoseSnake.UI
         }
 
         /// <summary>已经取整过的秒数 → m:ss（视图层先算好整数秒做脏检查，再调它）。</summary>
-        public static string RoundTimeOfSeconds(int totalSeconds, bool timed)
+        public static string RoundTimeOfSeconds(int totalSeconds)
         {
-            if (!timed) return "∞";
             if (totalSeconds < 0) totalSeconds = 0;
             Buf.Length = 0;
             AppendInt(totalSeconds / 60);

@@ -14,7 +14,6 @@ namespace PoseSnake.UI
         private bool _hasInt;
         private int _timeSeconds;
         private bool _hasTime;
-        private bool _timeTimed;
         private float _floatValue;
         private bool _hasFloat;
 
@@ -63,16 +62,14 @@ namespace PoseSnake.UI
         }
 
         /// <summary>
-        /// 喂「剩余时间」：整数秒 + 是否限时。同一秒内的所有帧都不会触发写入；
-        /// 无尽档切换（timed 变化）会强制写一次。
+        /// 喂「剩余时间」（整数秒）：同一秒内的所有帧都不会触发写入。
         /// </summary>
-        public bool SetTime(int totalSeconds, bool timed)
+        public bool SetTime(int totalSeconds)
         {
             Sets++;
-            if (_hasTime && _timeSeconds == totalSeconds && _timeTimed == timed) return false;
+            if (_hasTime && _timeSeconds == totalSeconds) return false;
             _hasTime = true;
             _timeSeconds = totalSeconds;
-            _timeTimed = timed;
             Writes++;
             return true;
         }

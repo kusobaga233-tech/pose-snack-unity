@@ -11,8 +11,10 @@ Unity/Tuanjie 2022.3 工程，全运行时构建（无预制体、无手写 .met
 
 | 包 | manifest 里的路径 | 本机应存在的位置（相对于工程根目录） |
 |---|---|---|
-| `com.youdoogame.framework`（体感 SDK，**必需**） | `file:../../sdk` | `<工程根>/../../sdk` |
-| `com.coplaydev.unity-mcp`（编辑器自动化，**可选**） | `file:../../tools/unity-mcp/MCPForUnity` | `<工程根>/../../tools/unity-mcp/MCPForUnity` |
+| `com.youdoogame.framework`（体感 SDK，**必需**） | `file:../../sdk` | `<工程根>/../sdk` |
+| `com.coplaydev.unity-mcp`（编辑器自动化，**可选**） | `file:../../tools/unity-mcp/MCPForUnity` | `<工程根>/../tools/unity-mcp/MCPForUnity` |
+
+`file:` 相对路径的解析基准是 `Packages/`，不是工程根目录。
 
 按本仓库作者机器的布局，就是指：
 
@@ -50,7 +52,9 @@ D:\CODEX-PROJ\yoodou\
 - 目标：Android / arm64-v8a / IL2CPP / minSdk 30 / targetSdk 33
 - 屏幕：3840×2160 默认（设备实际输出按系统能力，Amlogic 盒子通常是 1080p）
 - 包名：`com.youdoo.posesnack`
-- 构建清单与踩过的坑见 `docs/BUILD_APK.md`
+- 商店 v5 对应 2026-12-03 设备回读 APK SHA-256 `4FE2E488714242ACE6DE57D6E368C30B94BBA9532D3C5B4F2CDA2858AC407C0C`。这是交付记录，不承诺重建时 APK 字节完全一致。
+- 同版团结的命令行构建入口：以 Android 为目标，使用 `-batchmode -nographics -executeMethod PoseSnack.EditorTools.BuildCli.BuildAndroid`。将环境变量 `POSE_SNAKE_ANDROID_OUTPUT_RELATIVE` 设为 `Builds/android-demon-shop-20261203/pose-snake-demon-shop-20261203.apk` 可选用该版本的输出路径；入口拒绝覆盖已有 APK。四项发布音频的格式与 SHA-256 由 `ProjectSettings/AndroidAudioAssets.tsv` 校验。
+- 其余构建说明见 `docs/BUILD_APK.md`
 
 命令行校验（不需要编辑器，纯 csc 编译一遍脚本）：
 
@@ -58,7 +62,7 @@ D:\CODEX-PROJ\yoodou\
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\offline-compile.ps1 -OutDir .lark\build
 ```
 
-期望输出：`sources=99 … errors=0 warnings=0`。
+商店 v5 期望输出：`sources=136 … errors=0 warnings=0`。此检查引用已有的编辑器包程序集；首次使用需先解析 SDK/UGUI。
 
 ---
 
@@ -67,7 +71,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\offline-compile.ps
 | 已入库 | 说明 |
 |---|---|
 | `Assets/Scripts/` | 全部游戏代码（Core / Input / Presentation / UI / Boot / Config / Audio） |
-| `Assets/Resources/Baked/` | 烘焙素材（11 个角色皮肤 + 头部/食物/背景），`.meta` 已随包（mipmap 关闭等导入设置会保留） |
+| `Assets/Resources/` | 七个原始角色、商店 21 件换装、头部/食物/道具、五屏 UI 与四项发布音频，包含资源导入设置 |
 | `Assets/Plugins/Android/` | kotlin-stdlib（SDK 运行时依赖） |
 | `ProjectSettings/`、`Packages/` | 工程与包配置 |
 | `docs/` | 设计/构建/角色规格/交接文档 |
@@ -87,7 +91,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\offline-compile.ps
 ## 6. 关键设计约束（改代码前务必看）
 
 - **C#5 语法**：离线编译关用 `-langversion:5`，不能用 `$""`、`?.`、`nameof`、表达式体成员、`out var`、元组
-- **全运行时构建**：不新增预制体、不手写 `.meta`、不引 `.shader` 资源文件（见 `docs/PRESENTATION_NOTES.md`）
+- **全运行时构建**：不新增预制体，资源提交须保留配套 `.meta`。该版本保留已交付的蛇头动效加色 Shader 和材质。
 - **写含中文的 `.cs` 必须显式 UTF-8 无 BOM**；禁止用 `Get-Content | Set-Content / Out-File` 直接改写（PowerShell 5.1 会按 ANSI 转码，曾有文件被写坏）
 - 改完必须让 `tools\offline-compile.ps1` 保持 **0 error / 0 warning**
 

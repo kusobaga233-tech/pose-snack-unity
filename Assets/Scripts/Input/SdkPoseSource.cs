@@ -69,6 +69,31 @@ namespace PoseSnake.Input
             }
         }
 
+        /// <summary>
+        /// 会话边界强制归零（回标题 / 取消启动 / 新建槽位时由 BootFlow 调）。
+        /// 为什么需要：引用计数是**进程级静态**状态，任何一条异常路径漏掉一次 Release，下一次会话
+        /// 就会带着「refs&gt;0 + 句柄其实已失效」的组合进启动流程 —— ① 可能靠粘性的 ProviderPresent
+        /// 假通过，而 ⑥ 永远等不到新帧。这里不管前面怎么漂，一律把租约、句柄、Provider 标记清零，
+        /// 下一帧采样会重新申请（<see cref="SdkPoseSource.SampleCore"/> 的 !_holdsLease 分支）。
+        /// 只在没有存活槽位时调用（BootFlow.DisposeSlots 已经先把槽位全部 Dispose）。
+        /// </summary>
+        public static void ForceReset()
+        {
+            _refCount = 0;
+            ReleaseHandle();
+            ProviderPresent = false;
+            _lastError = "";
+        }
+
+        /// <summary>一行诊断读数（⑥ 日志 / 卡住排查用）：引用计数、句柄是否有效、Provider 是否在、最近错误。</summary>
+        public static string Describe()
+        {
+            string handle = !_hasHandle ? "none" : (_handle.IsValid ? "valid" : "stale");
+            return "refs=" + _refCount + " handle=" + handle
+                + " provider=" + (ProviderPresent ? "yes" : "no")
+                + (string.IsNullOrEmpty(_lastError) ? string.Empty : " err=" + _lastError);
+        }
+
         private static void EnsureHandle()
         {
             if (_hasHandle)
@@ -108,7 +133,30 @@ namespace PoseSnake.Input
         /// 取最新的一帧原始骨架。返回 false 时 reason 是写进 PoseDebug.Reason 的稳定字符串。
         /// 注意：这里不复制帧、不做坐标换算，只做失败分类（NotInitialized = 没有 Provider）。
         /// </summary>
+        private static bool _shareSample;
+        private static bool _sampled;
+        private static RawSkeletonFrame _sampleFrame;
+        private static string _sampleReason;
+        private static bool _sampleOk;
+
+        // Both ready seats must observe the same snapshot even if SDK publishes between slot samples.
+        internal static void BeginSharedSample() { _shareSample = true; _sampled = false; }
+        internal static void EndSharedSample() { _shareSample = false; _sampleFrame = null; }
+
         public static bool TryGetFrame(out RawSkeletonFrame frame, out string reason)
+        {
+            if (!_shareSample) return ReadFrame(out frame, out reason);
+            if (!_sampled)
+            {
+                _sampleOk = ReadFrame(out _sampleFrame, out _sampleReason);
+                _sampled = true;
+            }
+            frame = _sampleFrame;
+            reason = _sampleReason;
+            return _sampleOk;
+        }
+
+        private static bool ReadFrame(out RawSkeletonFrame frame, out string reason)
         {
             frame = null;
 
@@ -206,6 +254,15 @@ namespace PoseSnake.Input
         private int _frameHeightOverride;
         private bool _disposed;
         private bool _holdsLease;
+        internal ReadySkeletonSample ReadySample { get; set; }
+
+        internal void InvalidatePreparedSeat()
+        {
+            ResetRaiseTimer();
+            _binder.Release(_slotIndex);
+            _bind = _binder.Snapshot(_slotIndex);
+            BindSnapshot = _bind;
+        }
 
         /// <summary>
         /// 构造一个槽位的 SDK 输入源。slotIndex = 槽位下标（0 / 1，只用于绑定表与跨槽位去重）；
@@ -301,6 +358,8 @@ namespace PoseSnake.Input
             PersonFrame.Reason = "";
             PersonFrame.PersonId = NoPersonId;
             PersonFrame.PersonCount = 0;
+            PersonFrame.RightHandTracked = false;
+            PersonFrame.RightHandFist = false;
 
             if (_disposed)
             {
@@ -315,11 +374,26 @@ namespace PoseSnake.Input
             }
 
             RawSkeletonFrame frame;
-            string reason;
-            if (!SkeletonFeed.TryGetFrame(out frame, out reason))
+            string reason = ReasonSdkNoFrame;
+            bool readySeats = _slotCount == 2 && _binder.ReadySeatMode;
+            bool strictReady = ReadySample != null;
+            bool haveFrame;
+            if (strictReady)
+            {
+                frame = ReadySample.Frame;
+                haveFrame = frame != null;
+                realDt = ReadySample.ContinuousSec;
+            }
+            else haveFrame = SkeletonFeed.TryGetFrame(out frame, out reason);
+            if (!haveFrame)
             {
                 // 整条骨骼链路这一帧没有数据：绑定保持不变，也不累积"丢骨骼"计时
                 // （链路断了是 sdk-no-frame / sdk-unavailable，和"人走出画面"是两件事，不能拿它去解绑）。
+                if (readySeats || strictReady)
+                {
+                    _binder.Update(_slotIndex, false, null, 0, 0f, false);
+                    ResetRaiseTimer();
+                }
                 _bind = _binder.Snapshot(_slotIndex);
                 BindSnapshot = _bind;
                 return MarkLost(reason, realDt);
@@ -347,11 +421,21 @@ namespace PoseSnake.Input
             PersonFrame.FrameHeight = frameHeight;
 
             // ---- 选人：按绑定表取（只有丢骨骼才会换人；见 PoseBinder 的规则表）----
-            int candidateCount = BuildCandidates(skeletons, count, mirrored);
-            int index = _binder.Update(_slotIndex, true, _candidates, candidateCount, realDt * 1000f);
+            // 举手闸门：候选稳定后还要等**这个槽位的举手进度条满**（RaiseHoldDone，Pose.RaiseHoldSec = 1.5s）
+            // 才真正写绑定。读的是上一帧的举手结果 —— 举手比例要用选中的骨架才算得出来，选人发生在此之前，
+            // 所以绑定比进度条满晚一帧（16ms）。
+            int candidateCount = BuildCandidates(skeletons, count, mirrored, readySeats || strictReady, strictReady);
+            int previousId = _bind.CurrentId;
+            int index = _binder.Update(_slotIndex, true, _candidates, candidateCount, realDt * 1000f,
+                RaiseHoldDone, !strictReady || ReadySample.NewFrame);
             _bind = _binder.Snapshot(_slotIndex);
             BindSnapshot = _bind;
 
+            if ((readySeats || strictReady) && (index < 0 || previousId != _bind.CurrentId))
+            {
+                ResetRaiseTimer();
+                if (strictReady) realDt = 0f; // First valid sample is the onset, not a full interval.
+            }
             if (index < 0)
             {
                 // 一个人都没有 → 沿用 no-pose（体感日志的丢失原因统计按它分类）；
@@ -368,8 +452,21 @@ namespace PoseSnake.Input
 
             PersonFrame.PersonId = skeleton.PersonId;
             PersonFrame.Available = true;
-            FillJoints(skeleton, mirrored, frameWidth, frameHeight);
-            return StepPose(realDt);
+            FillJoints(skeleton, mirrored, frameWidth, frameHeight, strictReady);
+            FillRightHand(skeleton, mirrored);
+            PoseSignal signal;
+            try { signal = StepPose(realDt, strictReady); }
+            catch
+            {
+                if (strictReady) InvalidatePreparedSeat();
+                throw;
+            }
+            if (strictReady && !signal.Seen)
+            {
+                ResetRaiseTimer();
+                signal.RaiseTimerSec = 0f;
+            }
+            return signal;
         }
 
         /// <summary>绑定状态机的结论 → 写进 PoseDebug.Reason 的稳定字符串。</summary>
@@ -448,7 +545,7 @@ namespace PoseSnake.Input
         /// 不分配对象：目标缓冲 _candidates 在构造时分配一次，逐帧覆写。
         /// 双肩没检出的直接跳过（连左右肩都没有的人，连"完整度"都谈不上，不该参与选人）。
         /// </summary>
-        private int BuildCandidates(IReadOnlyList<RawTrackedSkeleton> skeletons, int count, bool mirrored)
+        private int BuildCandidates(IReadOnlyList<RawTrackedSkeleton> skeletons, int count, bool mirrored, bool readySeats, bool strictReady)
         {
             int n = count;
             if (n > _candidates.Length) n = _candidates.Length;
@@ -458,16 +555,26 @@ namespace PoseSnake.Input
             {
                 RawTrackedSkeleton skeleton = skeletons[i];
                 PoseCandidate candidate;
-                if (!TryBuildCandidate(skeleton, i, mirrored, out candidate)) continue;
+                if (!TryBuildCandidate(skeleton, i, mirrored, strictReady, out candidate)) continue;
+                // A malformed callback can list one ID multiple times, even in opposite halves.
+                // Do not pick one of the ambiguous skeletons by callback order.
+                if (readySeats && HasDuplicateId(skeletons, count, i, candidate.PersonId)) continue;
                 _candidates[used] = candidate;
                 used++;
             }
             return used;
         }
 
+        private static bool HasDuplicateId(IReadOnlyList<RawTrackedSkeleton> skeletons, int count, int index, int id)
+        {
+            for (int i = 0; i < count; i++)
+                if (i != index && skeletons[i] != null && skeletons[i].PersonId == id) return true;
+            return false;
+        }
+
         /// <summary>单个候选人的素材：双肩中点 / 跨度 / 髋可见 / 置信度。双肩任一侧没检出就返回 false。</summary>
         private static bool TryBuildCandidate(
-            RawTrackedSkeleton skeleton, int sourceIndex, bool mirrored, out PoseCandidate candidate)
+            RawTrackedSkeleton skeleton, int sourceIndex, bool mirrored, bool strictReady, out PoseCandidate candidate)
         {
             candidate = default(PoseCandidate);
             if (skeleton == null) return false;
@@ -478,6 +585,7 @@ namespace PoseSnake.Input
             RawSkeletonJointSample leftShoulder = joints[LeftShoulder];
             RawSkeletonJointSample rightShoulder = joints[RightShoulder];
             if (!leftShoulder.IsDetected || !rightShoulder.IsDetected) return false;
+            if (strictReady && (!ValidReadyJoint(leftShoulder) || !ValidReadyJoint(rightShoulder))) return false;
 
             float leftX = leftShoulder.Position.x;
             float rightX = rightShoulder.Position.x;
@@ -504,7 +612,7 @@ namespace PoseSnake.Input
             return true;
         }
 
-        private void FillJoints(RawTrackedSkeleton skeleton, bool mirrored, int frameWidth, int frameHeight)
+        private void FillJoints(RawTrackedSkeleton skeleton, bool mirrored, int frameWidth, int frameHeight, bool strictReady)
         {
             Vector2[] destination = PersonFrame.Joints;
             float[] visibility = PersonFrame.Visibility;
@@ -536,8 +644,15 @@ namespace PoseSnake.Input
                 if (!mirrored) nx = 1f - nx;
 
                 destination[i] = new Vector2(nx * frameWidth, rawY * frameHeight);
-                visibility[i] = ToVisibility(sample);
+                visibility[i] = strictReady && !ValidReadyJoint(sample) ? 0f : ToVisibility(sample);
             }
+        }
+
+        private static bool ValidReadyJoint(RawSkeletonJointSample sample)
+        {
+            return sample.IsDetected && sample.Confidence > 0f && sample.Confidence <= 1f
+                && sample.Position.x >= 0f && sample.Position.x <= 1f
+                && sample.Position.y >= 0f && sample.Position.y <= 1f;
         }
 
         private static float ToVisibility(RawSkeletonJointSample sample)
@@ -546,6 +661,45 @@ namespace PoseSnake.Input
             float confidence = sample.Confidence;
             if (float.IsNaN(confidence) || confidence <= 0f) return UnknownConfidence;
             return Mathf.Clamp01(confidence);
+        }
+
+        /// <summary>
+        /// 把 SDK 的右手 21 点（RawTrackedHand）换算成**归一化镜像坐标**，供选角屏的「手腕点位 + 握拳」用。
+        /// 口径与 <see cref="FillJoints"/> 完全一致（同一套 mirrored 开关、y 不翻），只是不乘像素尺寸：
+        /// 选角屏做的是 [0,1] → 4×3 的格子映射，越像素反而多一次除法。
+        /// 没检出的点写 NaN（不是 0）：FistRatio 会整体返回 NaN，调用方按「无数据」处理，不会把 0 当握拳。
+        /// </summary>
+        private void FillRightHand(RawTrackedSkeleton skeleton, bool mirrored)
+        {
+            PersonFrame.RightHandTracked = false;
+            PersonFrame.RightHandFist = false;
+
+            RawTrackedHand hand = skeleton.RightHand;
+            if (hand == null) return;
+            IReadOnlyList<RawHandJointSample> joints = hand.Joints;
+            if (joints == null || joints.Count < PosePersonFrame.HandJointCount) return;
+
+            Vector2[] destination = PersonFrame.RightHand;
+            if (destination == null) return;
+
+            bool any = false;
+            for (int i = 0; i < PosePersonFrame.HandJointCount; i++)
+            {
+                RawHandJointSample sample = joints[i];
+                if (!sample.IsDetected)
+                {
+                    destination[i] = new Vector2(float.NaN, float.NaN);
+                    continue;
+                }
+
+                float nx = sample.Position.x;
+                if (!mirrored) nx = 1f - nx;
+                destination[i] = new Vector2(nx, sample.Position.y);
+                any = true;
+            }
+
+            PersonFrame.RightHandTracked = any;
+            PersonFrame.RightHandFist = any && hand.Type == HandStateType.Fist;
         }
 
         /// <summary>

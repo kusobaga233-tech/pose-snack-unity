@@ -54,6 +54,21 @@ namespace PoseSnake.Input
         /// <summary>18 个关节的可见性 0~1（&lt; Pose.MinVisibility 视为不可用）。</summary>
         public float[] Visibility;
 
+        /// <summary>手部关键点数（= YoudooGame.Core.HandJoint.Count，21 点：0 腕 / 5..17 掌指 / 8..20 指尖）。</summary>
+        public const int HandJointCount = 21;
+
+        /// <summary>
+        /// 右手 21 个手部关键点的**归一化镜像坐标**（x/y ∈ [0,1]，原点左上；与 Joints 同一套镜像口径）。
+        /// 只给选角屏的「手腕点位 + 握拳判据」用；没有手部模型时 <see cref="RightHandTracked"/> = false，内容无意义。
+        /// </summary>
+        public Vector2[] RightHand;
+
+        /// <summary>本帧是否有右手 21 点数据（SDK 的 TrackedHand 至少有一个点 IsTracked）。</summary>
+        public bool RightHandTracked;
+
+        /// <summary>SDK 报的右手静态手态（HandStateType.Fist = true；Unknown / Open = false）。</summary>
+        public bool RightHandFist;
+
         /// <summary>
         /// 18 个关节的**未镜像**原始归一化坐标（x/y ∈ [0,1]，原点左上）。
         /// 只给诊断日志判「SDK 到底有没有镜像 / y 是不是向下」用，任何判定都不读它。
@@ -74,6 +89,9 @@ namespace PoseSnake.Input
             f.Visibility = new float[JointCount];
             f.RawJoints = new Vector2[JointCount];
             f.Detected = new bool[JointCount];
+            f.RightHand = new Vector2[HandJointCount];
+            f.RightHandTracked = false;
+            f.RightHandFist = false;
             f.Reason = "";
             f.PersonId = -1;
             f.PersonCount = 0;
@@ -153,6 +171,8 @@ namespace PoseSnake.Input
         private float _lastAngle;
         private float _raiseTimer;
         private bool _raised;
+        /// <summary>正在累积举手进度的人（SDK track id；-1 = 还没记）。换人时进度必须归零，见 StepPose。</summary>
+        private int _raisePersonId = -1;
         // 控制手固定后不再需要"是否已知归属"的状态位
         private bool _armOnRight;
         private bool _pickedArmIsRight = true;
@@ -224,6 +244,82 @@ namespace PoseSnake.Input
             get { return _raised; }
         }
 
+        /// <summary>
+        /// 最近一次采样结束时，举手是否已经保持满 <see cref="GameConfig.Pose"/> 的 RaiseHoldSec
+        /// （= 准备卡进度条 100% = 绑定闸门打开）。绑定状态机读的是**上一帧**的这个值：
+        /// 举手比例要用这个人的骨架才算得出来，而选人发生在此之前，所以绑定比进度条满晚一帧（16ms）。
+        /// </summary>
+        public bool RaiseHoldDone
+        {
+            get { return PoseRaiseHold.Done(_raiseTimer, GameConfig.Pose.RaiseHoldSec); }
+        }
+
+#if UNITY_EDITOR
+        /// <summary>
+        /// 编辑器专用「假装举手」开关（标记文件 <c>Temp/dev-raise.on</c>）：存在时举手判定强制为 true。
+        /// 为什么需要：编辑器里的合成 SDK Provider 永远不举手，而「举手 1.5s → 进度条满 → 绑定」这条流程
+        /// 必须有 Play 里的画面 / 日志证据；打包后整段不参与编译，产品行为不受影响
+        /// （与 DevKeyboard 是同一个套路）。
+        /// 文件内容可以写一个数字 = **进准备阶段后延迟这么多秒才开始"举手"**（0 = 立刻举）：
+        /// 只有玩家晚抬手，才会走到「自动放行抢在进度条前面」那条路径上，用来复现 / 回归
+        /// 「进度条没走满就进游戏」（见 BootFlow.TickReady 的 [ReadyGate] 日志）。
+        /// </summary>
+        private const string DevRaiseFile = "Temp/dev-raise.on";
+        private static bool _devRaiseProbed;
+        private static bool _devRaiseOn;
+        private static float _devRaiseDelaySec;
+
+        private static bool DevRaiseOn
+        {
+            get
+            {
+                ProbeDevRaise();
+                return _devRaiseOn;
+            }
+        }
+
+        /// <summary>延迟多少秒才开始假装举手（0 = 立刻；读不到 / 不是数字也按 0）。</summary>
+        private static float DevRaiseDelaySec
+        {
+            get
+            {
+                ProbeDevRaise();
+                return _devRaiseDelaySec;
+            }
+        }
+
+        /// <summary>标记文件只读一次（Play 前建 / 删；Play 中改不会生效，避免半路改行为让证据失真）。</summary>
+        private static void ProbeDevRaise()
+        {
+            if (_devRaiseProbed) return;
+            _devRaiseProbed = true;
+            try
+            {
+                if (!System.IO.File.Exists(DevRaiseFile)) return;
+                _devRaiseOn = true;
+                string text = System.IO.File.ReadAllText(DevRaiseFile);
+                float delay;
+                if (float.TryParse(text.Trim(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out delay)
+                    && delay > 0f && !float.IsNaN(delay) && !float.IsInfinity(delay))
+                {
+                    _devRaiseDelaySec = delay;
+                }
+                // 注意：本类有同名的实例属性 Debug（PoseDebug），静态上下文里必须写全 UnityEngine.Debug
+                UnityEngine.Debug.Log("[DevRaise] 编辑器举手模拟：检测到 " + DevRaiseFile
+                    + "，举手判定强制为 true" + (_devRaiseDelaySec > 0f
+                        ? "（进准备阶段后延迟 " + _devRaiseDelaySec.ToString("0.##",
+                            System.Globalization.CultureInfo.InvariantCulture) + "s 才开始举）"
+                        : "（立刻举）") + "，只用于自测 / 截图，打包后不存在");
+            }
+            catch (Exception)
+            {
+                _devRaiseOn = false;
+                _devRaiseDelaySec = 0f;
+            }
+        }
+#endif
+
         /// <summary>最近一次采样里被吞掉的异常描述（空串 = 没出过错），排查用。</summary>
         public string LastFaultMessage
         {
@@ -259,11 +355,16 @@ namespace PoseSnake.Input
             DebugState.Hold = _signal.Hold;
             DebugState.Raised = _signal.Raised;
             DebugState.RaiseTimerSec = _signal.RaiseTimerSec;
-            DebugState.RaiseConfirmed = _signal.RaiseTimerSec >= GameConfig.Pose.RaiseHoldSec;
+            DebugState.RaiseConfirmed = PoseRaiseHold.Done(_signal.RaiseTimerSec, GameConfig.Pose.RaiseHoldSec);
             DebugState.SeenDurationSec = _seenDuration;
             DebugState.PersonId = PersonFrame.PersonId;
             DebugState.PersonCount = PersonFrame.PersonCount;
             DebugState.FrameMirrored = PersonFrame.Mirrored;
+            // 右手手腕 / 握拳（选角屏读）：只在「本帧有 21 点手部数据」时透出。
+            // 数组是 PersonFrame 复用的同一份引用（逐帧覆写，不分配）；丢帧时置空，UI 自然让光标停住。
+            DebugState.RightHand = PersonFrame.RightHandTracked ? PersonFrame.RightHand : null;
+            DebugState.RightHandTracked = PersonFrame.RightHandTracked;
+            DebugState.RightHandFist = PersonFrame.RightHandTracked && PersonFrame.RightHandFist;
 
             // ---- 绑定快照（准备阶段锁定的 track id / 本帧采用的人 / 是否刚换过人）----
             // 放在最后统一覆盖：StepPose / MarkLost 都会从 PoseDebug.Empty() 重填 DebugState，
@@ -284,7 +385,7 @@ namespace PoseSnake.Input
         /// → 手腕角度（唯一方向输入量）→ 距离映射速度（低通 + 变化率限制）→ 举手计时。
         /// 前置条件：PersonFrame 已填好本帧这个人的镜像后像素坐标与可见性。
         /// </summary>
-        protected PoseSignal StepPose(float realDt)
+        protected PoseSignal StepPose(float realDt, bool strictReady = false)
         {
             PoseSettings settings = PoseSettingsStore.Current;
 
@@ -400,14 +501,25 @@ namespace PoseSnake.Input
             // ---- 举手判定：手腕高于圆心超过 RaiseToStart 个躯干长度 ----
             float raiseRatio = PoseMath.RaiseRatio(center.y, wrist.y, body.TorsoPx);
             bool raised = raiseRatio > GameConfig.Pose.RaiseToStart;
-            if (raised)
+#if UNITY_EDITOR
+            // 编辑器截图 / 自测专用（Temp/dev-raise.on）：合成 Provider 不会举手，强制成"举着"，
+            // 让真实的 1.5s 进度条与绑定闸门能走完一遍。文件内容写数字 = 延迟这么多秒才开始举（复现"晚抬手"）。
+            // 打包后这段不存在。
+            if (!strictReady && DevRaiseOn && _clock >= DevRaiseDelaySec) raised = true;
+#endif
+
+            // 换人（track id 变了）= 上一位玩家攒的举手进度不算数：进度条从 0 重新走。
+            // 只认 SDK 给的 PersonId，键盘 / 脚本源恒为 -1，不参与这条。
+            if (PersonFrame.PersonId >= 0 && PersonFrame.PersonId != _raisePersonId)
             {
-                _raiseTimer += realDt;
-            }
-            else
-            {
+                _raisePersonId = PersonFrame.PersonId;
                 _raiseTimer = 0f;
             }
+
+            // 正式准备须连续举手；局内/结算保留原回退手感。
+            if (strictReady && !raised) ResetRaiseTimer();
+            else _raiseTimer = PoseRaiseHold.Step(
+                _raiseTimer, raised, strictReady && !_raised ? 0f : realDt, GameConfig.Pose.RaiseHoldSec, GameConfig.Pose.RaiseFalloff);
             _raised = raised;
 
             // ---- 组装输出 ----
@@ -417,6 +529,9 @@ namespace PoseSnake.Input
             _signal.AngleRad = angle;
             _signal.SpeedScale = _smSpeed;
             _signal.RaiseTimerSec = _raiseTimer;
+            // 大魔王计分读数：暴露**原始**归一化伸展距离（0.75 = 默认满速距离）。
+            // 方向 / 速度都不读它；用 DistN 而不是 SpeedScale，是因为后者被玩家的速度滑杆夹过。
+            _signal.DistN = distN;
 
             _lastSeenAt = _clock;
             _hasSeen = true;
@@ -483,6 +598,7 @@ namespace PoseSnake.Input
             {
                 // 人都不在画面里了，举手计时与连续识别时长必须归零
                 _raiseTimer = 0f;
+                _raisePersonId = -1;
                 _seenDuration = 0f;
                 _hasSeen = false;
             }
@@ -494,6 +610,8 @@ namespace PoseSnake.Input
             _signal.AngleRad = _hasLastAngle ? _lastAngle : 0f;
             _signal.SpeedScale = _smSpeed;
             _signal.RaiseTimerSec = _raiseTimer;
+            // 这一帧没有可信姿态 → 伸展距离没有意义：写 0，让「伸手保持高速」的累计停住（不是沿用旧值）。
+            _signal.DistN = 0f;
 
             DebugState = PoseDebug.Empty();
             DebugState.Hand = _armLabel;
@@ -519,14 +637,9 @@ namespace PoseSnake.Input
         /// </summary>
         protected PoseSignal EmitControl(float angleRad, float speedScale, bool raised, float realDt)
         {
-            if (raised)
-            {
-                _raiseTimer += realDt;
-            }
-            else
-            {
-                _raiseTimer = 0f;
-            }
+            // 与 StepPose 同一套举手计时口径：举着累加、松手按 RaiseFalloff 回退（键盘 / 脚本源也一致）。
+            _raiseTimer = PoseRaiseHold.Step(
+                _raiseTimer, raised, realDt, GameConfig.Pose.RaiseHoldSec, GameConfig.Pose.RaiseFalloff);
             _raised = raised;
             _lastSeenAt = _clock;
             _hasSeen = true;
@@ -538,6 +651,8 @@ namespace PoseSnake.Input
             _signal.AngleRad = angleRad;
             _signal.SpeedScale = speedScale;
             _signal.RaiseTimerSec = _raiseTimer;
+            // 键盘 / 脚本源没有姿态距离：恒 0 = 大魔王计分的「伸手保持高速」维度不计分（不伪造读数）。
+            _signal.DistN = 0f;
 
             DebugState = PoseDebug.Empty();
             DebugState.HasPose = false;
@@ -582,6 +697,7 @@ namespace PoseSnake.Input
         public void ResetRaiseTimer()
         {
             _raiseTimer = 0f;
+            _raisePersonId = -1;
             _signal.RaiseTimerSec = 0f;
             DebugState.RaiseTimerSec = 0f;
             DebugState.RaiseConfirmed = false;
@@ -607,6 +723,7 @@ namespace PoseSnake.Input
             _seenDuration = 0f;
 
             _raiseTimer = 0f;
+            _raisePersonId = -1;
             _raised = false;
 
             _armOnRight = false;
